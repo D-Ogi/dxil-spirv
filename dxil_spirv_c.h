@@ -114,6 +114,8 @@ typedef struct dxil_spv_d3d_stream_output
 {
 	const char *semantic;
 	unsigned semantic_index;
+	/* Geometry stream of the output, 0 outside geometry shaders. */
+	unsigned stream;
 } dxil_spv_d3d_stream_output;
 
 typedef struct dxil_spv_vulkan_stream_output
