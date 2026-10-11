@@ -291,6 +291,7 @@ enum class Option : uint32_t
 	ConservativeSSBOVectorization = 56,
 	// 57 is removed.
 	CooperativeMatrixMaintenance1Support = 58,
+	ViewInstancingDrawLoop = 59,
 	Count
 };
 
@@ -881,6 +882,13 @@ struct OptionExtendedNonSemantic : OptionBase
 	}
 
 	bool enabled = false;
+};
+
+// Separate option preserves the existing ViewInstancing option ABI.
+struct OptionViewInstancingDrawLoop : OptionBase
+{
+    OptionViewInstancingDrawLoop() : OptionBase(Option::ViewInstancingDrawLoop) {}
+    uint32_t base_spec_id = UINT32_MAX;
 };
 
 struct OptionViewInstancing : OptionBase
