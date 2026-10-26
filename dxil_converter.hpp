@@ -293,6 +293,7 @@ enum class Option : uint32_t
 	CooperativeMatrixMaintenance1Support = 58,
 	ViewInstancingDrawLoop = 59,
 	SSBORobustnessSizeAlignment = 60,
+	SSBOExactSizeMetadata = 61,
 	Count
 };
 
@@ -408,6 +409,12 @@ struct OptionSSBORobustnessSizeAlignment : OptionBase
 	{
 	}
 	unsigned alignment = 1;
+};
+
+struct OptionSSBOExactSizeMetadata : OptionBase
+{
+	OptionSSBOExactSizeMetadata() : OptionBase(Option::SSBOExactSizeMetadata) {}
+	unsigned byte_offset = 0;
 };
 
 struct OptionTypedUAVReadWithoutFormat : OptionBase
