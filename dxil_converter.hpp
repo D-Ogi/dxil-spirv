@@ -292,6 +292,7 @@ enum class Option : uint32_t
 	// 57 is removed.
 	CooperativeMatrixMaintenance1Support = 58,
 	ViewInstancingDrawLoop = 59,
+	SSBORobustnessSizeAlignment = 60,
 	Count
 };
 
@@ -395,6 +396,15 @@ struct OptionSSBOAlignment : OptionBase
 {
 	OptionSSBOAlignment()
 		: OptionBase(Option::SSBOAlignment)
+	{
+	}
+	unsigned alignment = 1;
+};
+
+struct OptionSSBORobustnessSizeAlignment : OptionBase
+{
+	OptionSSBORobustnessSizeAlignment()
+		: OptionBase(Option::SSBORobustnessSizeAlignment)
 	{
 	}
 	unsigned alignment = 1;
