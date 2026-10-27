@@ -294,6 +294,7 @@ enum class Option : uint32_t
 	ViewInstancingDrawLoop = 59,
 	SSBORobustnessSizeAlignment = 60,
 	SSBOExactSizeMetadata = 61,
+	ViewInstancingDynamicData = 62,
 	Count
 };
 
@@ -902,6 +903,11 @@ struct OptionExtendedNonSemantic : OptionBase
 };
 
 // Separate option preserves the existing ViewInstancing option ABI.
+struct OptionViewInstancingDynamicData : OptionBase
+{
+    OptionViewInstancingDynamicData() : OptionBase(Option::ViewInstancingDynamicData) {}
+};
+
 struct OptionViewInstancingDrawLoop : OptionBase
 {
     OptionViewInstancingDrawLoop() : OptionBase(Option::ViewInstancingDrawLoop) {}
