@@ -215,6 +215,7 @@ bool extract_raw_buffer_access_split(const llvm::Value *index, unsigned stride,
 	bool bias_is_add = false;
 	bool bias_negate = false;
 	uint64_t scale_factor = 1;
+	const llvm::Value *bias_expr = nullptr;
 
 	while (scale_factor == 1 && llvm::isa<llvm::BinaryOperator>(index))
 	{
@@ -229,7 +230,7 @@ bool extract_raw_buffer_access_split(const llvm::Value *index, unsigned stride,
 			const auto *const_lhs = llvm::dyn_cast<llvm::ConstantInt>(lhs);
 			const auto *const_rhs = llvm::dyn_cast<llvm::ConstantInt>(rhs);
 
-			// Negative scaling factors is not something we want to deal with.
+			// C - x is not x - C. Fold a Sub only when the constant is the right operand.
 			if (const_lhs && binop->getOpcode() != llvm::BinaryOperator::BinaryOps::Sub)
 			{
 				bias = const_lhs;
@@ -242,6 +243,8 @@ bool extract_raw_buffer_access_split(const llvm::Value *index, unsigned stride,
 			}
 			else
 				break;
+
+			bias_expr = binop;
 
 			// DXC tends to be emit shift + or in some cases.
 			// We can turn this back into mul + add in most cases.
@@ -279,6 +282,21 @@ bool extract_raw_buffer_access_split(const llvm::Value *index, unsigned stride,
 			break;
 	}
 
+	// An Or or Xor with a constant is equal to an add only if no bit of the constant can be set in the
+	// other operand. The low ctz(scale) bits of x * scale are always zero, so the fold is exact only if
+	// the constant is less than 1 << ctz(scale). Without a scale, no bit of x is known to be zero.
+	// If the fold is not exact, the complete Or or Xor is the dynamic index.
+	if (bias && !bias_is_add)
+	{
+		uint64_t known_zero_bits = (scale_factor ^ (scale_factor - 1)) >> 1;
+		if ((bias->getUniqueInteger().getZExtValue() & ~known_zero_bits) != 0)
+		{
+			index = bias_expr;
+			scale_factor = 1;
+			bias = nullptr;
+		}
+	}
+
 	if (scale_factor == 1 && !bias)
 	{
 		// We cannot split anything, but we might be able to vectorize if the stride alone carries us.
@@ -298,13 +316,6 @@ bool extract_raw_buffer_access_split(const llvm::Value *index, unsigned stride,
 		bias_factor = bias->getUniqueInteger().getSExtValue();
 	if (bias_negate)
 		bias_factor = -bias_factor;
-
-	// If there is no bit overlap between scale_factor and bias_factor
-	// then the bitwise OR is equivalent to add.
-	// The bias factor also cannot be larger than the scale factor since for some multiples of scale factor,
-	// there will be bit-overlap.
-	if (!bias_is_add && ((scale_factor & bias_factor) != 0 || bias_factor > int64_t(scale_factor)))
-		return false;
 
 	scale_factor *= stride;
 	bias_factor *= stride;
