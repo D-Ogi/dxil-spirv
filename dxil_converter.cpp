@@ -1284,12 +1284,6 @@ void Converter::Impl::emit_root_parameter_index_from_push_index(const char *tag,
 	b.addExternal(std::move(inst));
 }
 
-// TBuffer is a legacy relic from SM4 days.
-static DXIL::ResourceKind normalize_resource_kind(DXIL::ResourceKind kind)
-{
-	return kind == DXIL::ResourceKind::TBuffer ? DXIL::ResourceKind::TypedBuffer : kind;
-}
-
 bool Converter::Impl::emit_srvs(const llvm::MDNode *srvs, const llvm::MDNode *refl)
 {
 	auto &builder = spirv_module.get_builder();
@@ -1316,7 +1310,7 @@ bool Converter::Impl::emit_srvs(const llvm::MDNode *srvs, const llvm::MDNode *re
 			return false;
 		}
 
-		auto resource_kind = normalize_resource_kind(static_cast<DXIL::ResourceKind>(get_constant_metadata(srv, 6)));
+		auto resource_kind = DXIL::normalize_resource_kind(static_cast<DXIL::ResourceKind>(get_constant_metadata(srv, 6)));
 
 		llvm::MDNode *tags = nullptr;
 		if (srv->getNumOperands() >= 9 && srv->getOperand(8))
@@ -2951,7 +2945,7 @@ bool Converter::Impl::scan_srvs(ResourceRemappingInterface *iface, const llvm::M
 		unsigned bind_space = get_constant_metadata(srv, 3);
 		unsigned bind_register = get_constant_metadata(srv, 4);
 		unsigned range_size = get_constant_metadata(srv, 5);
-		auto resource_kind = static_cast<DXIL::ResourceKind>(get_constant_metadata(srv, 6));
+		auto resource_kind = DXIL::normalize_resource_kind(static_cast<DXIL::ResourceKind>(get_constant_metadata(srv, 6)));
 
 		D3DBinding d3d_binding = { stage, resource_kind, index, bind_space, bind_register, range_size };
 		VulkanSRVBinding vulkan_binding = {};
@@ -3361,7 +3355,7 @@ Converter::Impl::get_raw_buffer_meta(DXIL::ResourceType resource_type, unsigned 
 		if (get_constant_metadata(entry, 0) == meta_index)
 		{
 			RawBufferMeta meta = {};
-			meta.kind = DXIL::ResourceKind(get_constant_metadata(entry, 6));
+			meta.kind = DXIL::normalize_resource_kind(DXIL::ResourceKind(get_constant_metadata(entry, 6)));
 
 			unsigned tag_index = resource_type == DXIL::ResourceType::SRV ? 8 : 10;
 
