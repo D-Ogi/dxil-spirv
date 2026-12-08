@@ -1,0 +1,3 @@
+asm rc=0
+
+bin rc=0

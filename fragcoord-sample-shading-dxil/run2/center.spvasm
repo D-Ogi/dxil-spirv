@@ -1,0 +1,76 @@
+; SPIR-V
+; Version: 1.6
+; Generator: Unknown(30017); 21022
+; Bound: 45
+; Schema: 0
+OpCapability Shader
+OpCapability SampleRateShading
+OpCapability ImageBuffer
+OpCapability VulkanMemoryModel
+OpMemoryModel Logical Vulkan
+OpEntryPoint Fragment %3 "main" %8 %12 %14 %16
+OpExecutionMode %3 OriginUpperLeft
+OpName %3 "main"
+OpName %12 "SV_Position"
+OpName %14 "SV_SampleIndex"
+OpName %16 "SV_Target"
+OpDecorate %8 DescriptorSet 0
+OpDecorate %8 Binding 1
+OpDecorate %8 NonReadable
+OpDecorate %12 BuiltIn FragCoord
+OpDecorate %14 BuiltIn SampleId
+OpDecorate %14 Flat
+OpDecorate %16 Location 0
+%1 = OpTypeVoid
+%2 = OpTypeFunction %1
+%5 = OpTypeInt 32 0
+%6 = OpTypeImage %5 Buffer 0 0 0 2 R32ui
+%7 = OpTypePointer UniformConstant %6
+%8 = OpVariable %7 UniformConstant
+%9 = OpTypeFloat 32
+%10 = OpTypeVector %9 4
+%11 = OpTypePointer Input %10
+%12 = OpVariable %11 Input
+%13 = OpTypePointer Input %5
+%14 = OpVariable %13 Input
+%15 = OpTypePointer Output %10
+%16 = OpVariable %15 Output
+%18 = OpTypePointer Input %9
+%20 = OpConstant %5 0
+%23 = OpConstant %5 1
+%27 = OpConstant %9 -0.5
+%32 = OpConstant %5 2
+%34 = OpTypeVector %5 4
+%36 = OpTypePointer Output %9
+%38 = OpConstant %9 0
+%42 = OpConstant %5 3
+%43 = OpConstant %9 1
+%3 = OpFunction %1 None %2
+%4 = OpLabel
+OpBranch %44
+%44 = OpLabel
+%17 = OpLoad %6 %8
+%19 = OpAccessChain %18 %12 %20
+%21 = OpLoad %9 %19
+%22 = OpAccessChain %18 %12 %23
+%24 = OpLoad %9 %22
+%25 = OpLoad %5 %14
+%26 = OpFAdd %9 %21 %27
+%28 = OpFAdd %9 %24 %27
+%29 = OpConvertFToU %5 %26
+%30 = OpConvertFToU %5 %28
+%31 = OpShiftLeftLogical %5 %29 %32
+%33 = OpIAdd %5 %31 %25
+%35 = OpCompositeConstruct %34 %30 %30 %30 %30
+OpImageWrite %17 %33 %35 NonPrivateTexel
+%37 = OpAccessChain %36 %16 %20
+OpStore %37 %38
+%39 = OpAccessChain %36 %16 %23
+OpStore %39 %38
+%40 = OpAccessChain %36 %16 %32
+OpStore %40 %38
+%41 = OpAccessChain %36 %16 %42
+OpStore %41 %43
+OpReturn
+OpFunctionEnd
+

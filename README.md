@@ -5,8 +5,8 @@ https://github.com/HansKristian-Work/dxil-spirv/issues. It shares no history wit
 
 Setup for every case:
 
-- dxil-spirv: upstream master a7676a1f (2026-10-27), CLI built RelWithDebInfo with clang-cl 23.1.4.
-- DXC 1.9.2609.5 (release).
+- dxil-spirv: upstream master a7676a1f (2026-10-27), CLI built RelWithDebInfo with clang-cl 23.1.4 (cases 18-19 also verified identical on upstream master 7ce4a2d2, 2026-12-02).
+- DXC 1.9.2609.5 (release) and FXC 10.1 (for DXBC cases).
 - spirv-val from SPIRV-Tools 2026.3, `--target-env vulkan1.3 --scalar-block-layout`.
 
 Each directory has the HLSL input, `commands.txt` (the exact commands), `summary.txt`, and `run1` and `run2`
@@ -34,6 +34,8 @@ test corpus.
 | Library external function | lib-extern, c1-lib-undef |
 | Library unbound resource | lib-unbound-cbv, v-decorate-trunc |
 | Zero-size CBV array | cb-in-struct, v-array-len0 |
+| SV_Position.xy under sample shading | fragcoord-sample-shading-dxil, fragcoord-sample-shading-dxbc |
+| DXBC combined interpolation flags | dxbc-combined-interp |
 
 `indexfold-gpu` is the GPU differential test on an RTX 4090 (NVIDIA 595.97): `indexfold.hlsl` has the 16
 index forms, run for 64 threads. Each log has three routes: the DXIL through dxil-spirv with the descriptor
