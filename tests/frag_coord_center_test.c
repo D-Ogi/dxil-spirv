@@ -77,35 +77,32 @@ int main(int argc, char **argv)
 		{
 			for (uint32_t col = 0; col < 4; ++col)
 			{
-				for (int spv_sem = 0; spv_sem < 2; ++spv_sem)
-				{
-					bool is_center_mode = (mode == DXIL_SPV_INTERP_UNDEFINED ||
-					                       mode == DXIL_SPV_INTERP_LINEAR ||
-					                       mode == DXIL_SPV_INTERP_LINEAR_NOPERSPECTIVE);
-					bool expect = (!spv_sem) && (per_sample != 0) && (col < 2) && is_center_mode;
-					char label[128];
-					snprintf(label, sizeof(label), "frag_coord per_sample=%d mode=%u col=%u spv_sem=%d",
-					         per_sample, (unsigned)mode, (unsigned)col, spv_sem);
-					check_bool(label,
-					           dxil_spv_frag_coord_needs_pixel_center(per_sample != 0, mode, col, spv_sem != 0),
-					           expect);
-				}
+				bool is_center_mode = (mode == DXIL_SPV_INTERP_UNDEFINED ||
+				                       mode == DXIL_SPV_INTERP_LINEAR ||
+				                       mode == DXIL_SPV_INTERP_LINEAR_NOPERSPECTIVE);
+				bool expect = (per_sample != 0) && (col < 2) && is_center_mode;
+				char label[128];
+				snprintf(label, sizeof(label), "frag_coord per_sample=%d mode=%u col=%u",
+				         per_sample, (unsigned)mode, (unsigned)col);
+				check_bool(label,
+				           dxil_spv_frag_coord_needs_pixel_center(per_sample != 0, mode, col),
+				           expect);
 			}
 		}
 	}
 
 	/* 3. End-to-end HLK WGF11PixelShader UAVWrite combination */
 	uint8_t hlk_mode = dxil_spv_convert_dxbc_interp_flags(DXIL_SPV_DXBC_INTERP_NOPERSPECTIVE);
-	check_bool("hlk_uavwrite_pos_x", dxil_spv_frag_coord_needs_pixel_center(true, hlk_mode, 0, false), true);
-	check_bool("hlk_uavwrite_pos_y", dxil_spv_frag_coord_needs_pixel_center(true, hlk_mode, 1, false), true);
-	check_bool("hlk_uavwrite_pos_z", dxil_spv_frag_coord_needs_pixel_center(true, hlk_mode, 2, false), false);
-	check_bool("hlk_uavwrite_pos_w", dxil_spv_frag_coord_needs_pixel_center(true, hlk_mode, 3, false), false);
+	check_bool("hlk_uavwrite_pos_x", dxil_spv_frag_coord_needs_pixel_center(true, hlk_mode, 0), true);
+	check_bool("hlk_uavwrite_pos_y", dxil_spv_frag_coord_needs_pixel_center(true, hlk_mode, 1), true);
+	check_bool("hlk_uavwrite_pos_z", dxil_spv_frag_coord_needs_pixel_center(true, hlk_mode, 2), false);
+	check_bool("hlk_uavwrite_pos_w", dxil_spv_frag_coord_needs_pixel_center(true, hlk_mode, 3), false);
 
 	/* Explicit sample SV_Position in DXBC (eNoPerspective | eSample) must NOT be snapped */
 	uint8_t sample_pos_mode = dxil_spv_convert_dxbc_interp_flags(
 	    DXIL_SPV_DXBC_INTERP_NOPERSPECTIVE | DXIL_SPV_DXBC_INTERP_SAMPLE);
-	check_bool("dxbc_sample_pos_x", dxil_spv_frag_coord_needs_pixel_center(true, sample_pos_mode, 0, false), false);
-	check_bool("dxbc_sample_pos_y", dxil_spv_frag_coord_needs_pixel_center(true, sample_pos_mode, 1, false), false);
+	check_bool("dxbc_sample_pos_x", dxil_spv_frag_coord_needs_pixel_center(true, sample_pos_mode, 0), false);
+	check_bool("dxbc_sample_pos_y", dxil_spv_frag_coord_needs_pixel_center(true, sample_pos_mode, 1), false);
 
 	if (g_fails)
 	{
