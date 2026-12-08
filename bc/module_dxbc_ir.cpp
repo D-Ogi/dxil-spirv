@@ -239,21 +239,21 @@ static DXIL::Semantic convert_semantic(ir::BuiltIn builtin)
 	}
 }
 
-static DXIL::InterpolationMode convert_interpolation_mode(ir::InterpolationMode mode)
+static DXIL::InterpolationMode convert_interpolation_mode(ir::InterpolationModes mode)
 {
-	switch (mode)
-	{
-	case ir::InterpolationMode::eCentroid:
-		return DXIL::InterpolationMode::LinearCentroid;
-	case ir::InterpolationMode::eNoPerspective:
-		return DXIL::InterpolationMode::LinearNoperspective;
-	case ir::InterpolationMode::eFlat:
+	if (mode & ir::InterpolationMode::eFlat)
 		return DXIL::InterpolationMode::Constant;
-	case ir::InterpolationMode::eSample:
-		return DXIL::InterpolationMode::LinearSample;
-	default:
-		return DXIL::InterpolationMode::Undefined;
-	}
+
+	bool noperspective = bool(mode & ir::InterpolationMode::eNoPerspective);
+	if (mode & ir::InterpolationMode::eSample)
+		return noperspective ? DXIL::InterpolationMode::LinearNoperspectiveSample
+		                     : DXIL::InterpolationMode::LinearSample;
+	if (mode & ir::InterpolationMode::eCentroid)
+		return noperspective ? DXIL::InterpolationMode::LinearNoperspectiveCentroid
+		                     : DXIL::InterpolationMode::LinearCentroid;
+	if (noperspective)
+		return DXIL::InterpolationMode::LinearNoperspective;
+	return DXIL::InterpolationMode::Undefined;
 }
 
 static DXIL::AtomicBinOp convert_atomic_binop(ir::AtomicOp binop)
@@ -3035,7 +3035,7 @@ MDNode *ParseContext::create_stage_io_meta()
 
 			auto interpolation = DXIL::InterpolationMode::Invalid;
 			if (is_input)
-				interpolation = convert_interpolation_mode(ir::InterpolationMode(io.op->getOperand(is_user ? 3 : 2)));
+				interpolation = convert_interpolation_mode(ir::InterpolationModes(io.op->getOperand(is_user ? 3 : 2)));
 
 			bool is_geom = shader_stage == ir::ShaderStage::eGeometry;
 			bool is_tess = shader_stage == ir::ShaderStage::eHull || shader_stage == ir::ShaderStage::eDomain;
