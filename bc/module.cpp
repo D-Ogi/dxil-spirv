@@ -1924,7 +1924,7 @@ bool ModuleParseContext::parse_record(const BlockOrRecord &entry)
 	}
 
 	default:
-		LOGE("Unhandled instruction!\n");
+		LOGE("Unhandled instruction %u!\n", entry.id);
 		return false;
 	}
 
