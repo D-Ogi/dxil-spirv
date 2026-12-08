@@ -32,6 +32,7 @@
 #include "dxil_waveops.hpp"
 #include "dxil_ags.hpp"
 #include "dxil_geometry.hpp"
+#include "dxil_frag_coord_center.h"
 
 namespace dxil_spv
 {
@@ -92,7 +93,8 @@ static void fixup_builtin_load(Converter::Impl &impl, spv::Id var_id, const llvm
 		else if (builtin == spv::BuiltInFragCoord && !spirv_semantics)
 		{
 			auto *col = llvm::cast<llvm::ConstantInt>(instruction->getOperand(3));
-			if (col->getUniqueInteger().getZExtValue() == 3)
+			uint64_t col_val = col->getUniqueInteger().getZExtValue();
+			if (col_val == 3)
 			{
 				// FragCoord.w is inverted in DX.
 				Operation *op = impl.allocate(spv::OpFDiv, builder.makeFloatType(32));
@@ -100,6 +102,28 @@ static void fixup_builtin_load(Converter::Impl &impl, spv::Id var_id, const llvm
 				op->add_id(impl.get_id_for_value(instruction));
 				impl.add(op);
 				impl.rewrite_value(instruction, op->id);
+			}
+			else if (col_val < 2 &&
+			         dxil_spv_frag_coord_needs_pixel_center(
+			             impl.execution_mode_meta.per_sample_shading,
+			             static_cast<uint8_t>(impl.execution_mode_meta.frag_coord_interpolation),
+			             static_cast<uint32_t>(col_val),
+			             spirv_semantics))
+			{
+				if (!impl.glsl_std450_ext)
+					impl.glsl_std450_ext = builder.import("GLSL.std.450");
+
+				spv::Id f32_type = builder.makeFloatType(32);
+				Operation *floor_op = impl.allocate(spv::OpExtInst, f32_type);
+				floor_op->add_id(impl.glsl_std450_ext);
+				floor_op->add_literal(GLSLstd450Floor);
+				floor_op->add_id(impl.get_id_for_value(instruction));
+				impl.add(floor_op);
+
+				Operation *add_op = impl.allocate(spv::OpFAdd, f32_type);
+				add_op->add_ids({ floor_op->id, builder.makeFloatConstant(0.5f) });
+				impl.add(add_op);
+				impl.rewrite_value(instruction, add_op->id);
 			}
 		}
 	}
