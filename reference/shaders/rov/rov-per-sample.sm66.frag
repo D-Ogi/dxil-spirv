@@ -29,38 +29,38 @@ uint ByteAddressMask(uint index, uint stride)
 
 void main()
 {
-    uint _41 = uint(gl_SampleID) + uint(gl_FragCoord.x);
-    uint _42 = uint(gl_FragCoord.y) + uint(gl_SampleID);
-    uint _48 = (_42 * 1000u) + _41;
-    uint _60 = ByteAddressMask(_48 * 4u, 4u);
+    uint _47 = uint(gl_SampleID) + uint(floor(gl_FragCoord.x) + 0.5);
+    uint _48 = uint(floor(gl_FragCoord.y) + 0.5) + uint(gl_SampleID);
+    uint _54 = (_48 * 1000u) + _47;
+    uint _66 = ByteAddressMask(_54 * 4u, 4u);
     SPIRV_Cross_beginInvocationInterlock();
-    uvec4 _62 = imageLoad(_9[0u], int(_60));
-    uvec4 _65 = imageLoad(_9[0u], int(_60 + 1u));
-    uvec4 _68 = imageLoad(_9[0u], int(_60 + 2u));
-    uvec4 _72 = imageLoad(_9[0u], int(_60 + 3u));
-    uvec4 _76 = uvec4(_62.x, _65.x, _68.x, _72.x);
-    uint _86 = ByteAddressMask(_48 * 4u, 4u);
-    imageStore(_9[0u], int(_86), uvec4(_76.x + 1u));
-    imageStore(_9[0u], int(_86 + 1u), uvec4(_76.y + 2u));
-    imageStore(_9[0u], int(_86 + 2u), uvec4(_76.z + 3u));
-    imageStore(_9[0u], int(_86 + 3u), uvec4(_76.w + 4u));
-    uint _96 = _48 * 4u;
-    uvec4 _97 = imageLoad(_12[1u], int(_96));
-    uvec4 _99 = imageLoad(_12[1u], int(_96 + 1u));
-    uvec4 _102 = imageLoad(_12[1u], int(_96 + 2u));
-    uvec4 _105 = imageLoad(_12[1u], int(_96 + 3u));
-    vec4 _109 = uintBitsToFloat(uvec4(_97.x, _99.x, _102.x, _105.x));
-    uint _122 = _48 * 4u;
-    imageStore(_12[1u], int(_122), uvec4(floatBitsToUint(_109.x + 1.0)));
-    imageStore(_12[1u], int(_122 + 1u), uvec4(floatBitsToUint(_109.y + 2.0)));
-    imageStore(_12[1u], int(_122 + 2u), uvec4(floatBitsToUint(_109.z + 3.0)));
-    imageStore(_12[1u], int(_122 + 3u), uvec4(floatBitsToUint(_109.w + 4.0)));
-    vec4 _137 = imageLoad(_17[2u], int(_48));
-    imageStore(_17[2u], int(_48), vec4(_137.x + 1.0, _137.y + 2.0, _137.z + 3.0, _137.w + 4.0));
-    vec4 _150 = imageLoad(_21[3u], int(_48));
-    imageStore(_21[3u], int(_48), vec4(_150.x + 1.0, _150.y + 2.0, _150.z + 3.0, _150.w + 4.0));
-    vec4 _163 = imageLoad(_25[4u], ivec2(uvec2(_41, _42)));
-    imageStore(_25[4u], ivec2(uvec2(_41, _42)), vec4(_163.x + 1.0, _163.y + 2.0, _163.z + 3.0, _163.w + 4.0));
+    uvec4 _68 = imageLoad(_9[0u], int(_66));
+    uvec4 _71 = imageLoad(_9[0u], int(_66 + 1u));
+    uvec4 _74 = imageLoad(_9[0u], int(_66 + 2u));
+    uvec4 _78 = imageLoad(_9[0u], int(_66 + 3u));
+    uvec4 _82 = uvec4(_68.x, _71.x, _74.x, _78.x);
+    uint _92 = ByteAddressMask(_54 * 4u, 4u);
+    imageStore(_9[0u], int(_92), uvec4(_82.x + 1u));
+    imageStore(_9[0u], int(_92 + 1u), uvec4(_82.y + 2u));
+    imageStore(_9[0u], int(_92 + 2u), uvec4(_82.z + 3u));
+    imageStore(_9[0u], int(_92 + 3u), uvec4(_82.w + 4u));
+    uint _102 = _54 * 4u;
+    uvec4 _103 = imageLoad(_12[1u], int(_102));
+    uvec4 _105 = imageLoad(_12[1u], int(_102 + 1u));
+    uvec4 _108 = imageLoad(_12[1u], int(_102 + 2u));
+    uvec4 _111 = imageLoad(_12[1u], int(_102 + 3u));
+    vec4 _115 = uintBitsToFloat(uvec4(_103.x, _105.x, _108.x, _111.x));
+    uint _128 = _54 * 4u;
+    imageStore(_12[1u], int(_128), uvec4(floatBitsToUint(_115.x + 1.0)));
+    imageStore(_12[1u], int(_128 + 1u), uvec4(floatBitsToUint(_115.y + 2.0)));
+    imageStore(_12[1u], int(_128 + 2u), uvec4(floatBitsToUint(_115.z + 3.0)));
+    imageStore(_12[1u], int(_128 + 3u), uvec4(floatBitsToUint(_115.w + 4.0)));
+    vec4 _143 = imageLoad(_17[2u], int(_54));
+    imageStore(_17[2u], int(_54), vec4(_143.x + 1.0, _143.y + 2.0, _143.z + 3.0, _143.w + 4.0));
+    vec4 _156 = imageLoad(_21[3u], int(_54));
+    imageStore(_21[3u], int(_54), vec4(_156.x + 1.0, _156.y + 2.0, _156.z + 3.0, _156.w + 4.0));
+    vec4 _169 = imageLoad(_25[4u], ivec2(uvec2(_47, _48)));
+    imageStore(_25[4u], ivec2(uvec2(_47, _48)), vec4(_169.x + 1.0, _169.y + 2.0, _169.z + 3.0, _169.w + 4.0));
     SPIRV_Cross_endInvocationInterlock();
 }
 
@@ -70,7 +70,7 @@ void main()
 ; SPIR-V
 ; Version: 1.6
 ; Generator: Unknown(30017); 21022
-; Bound: 177
+; Bound: 183
 ; Schema: 0
 OpCapability Shader
 OpCapability SampleRateShading
@@ -82,6 +82,7 @@ OpCapability VulkanMemoryModel
 OpCapability FragmentShaderSampleInterlockEXT
 OpExtension "SPV_EXT_descriptor_indexing"
 OpExtension "SPV_EXT_fragment_shader_interlock"
+%35 = OpExtInstImport "GLSL.std.450"
 OpMemoryModel Logical Vulkan
 OpEntryPoint Fragment %3 "main" %9 %12 %17 %21 %25 %28 %30
 OpExecutionMode %3 OriginUpperLeft
@@ -90,9 +91,9 @@ OpExecutionMode %3 SampleInterlockOrderedEXT
 OpName %3 "main"
 OpName %28 "SV_Position"
 OpName %30 "SV_SampleIndex"
-OpName %55 "ByteAddressMask"
-OpName %53 "index"
-OpName %54 "stride"
+OpName %61 "ByteAddressMask"
+OpName %59 "index"
+OpName %60 "stride"
 OpDecorate %9 DescriptorSet 0
 OpDecorate %9 Binding 0
 OpDecorate %12 DescriptorSet 0
@@ -136,168 +137,173 @@ OpDecorate %30 Flat
 %30 = OpVariable %29 Input
 %31 = OpTypePointer Input %13
 %33 = OpConstant %5 0
-%36 = OpConstant %5 1
-%43 = OpTypePointer UniformConstant %6
-%47 = OpConstant %5 1000
-%50 = OpConstant %5 4
-%52 = OpTypeFunction %5 %5 %5
-%58 = OpConstant %5 4294967295
-%61 = OpTypeVector %5 4
-%63 = OpConstant %5 5
-%70 = OpConstant %5 2
-%74 = OpConstant %5 3
-%115 = OpConstant %13 1
-%117 = OpConstant %13 2
-%119 = OpConstant %13 3
-%121 = OpConstant %13 4
-%134 = OpTypePointer UniformConstant %14
-%147 = OpTypePointer UniformConstant %18
-%160 = OpTypePointer UniformConstant %22
-%164 = OpTypeVector %5 2
+%38 = OpConstant %13 0.5
+%40 = OpConstant %5 1
+%49 = OpTypePointer UniformConstant %6
+%53 = OpConstant %5 1000
+%56 = OpConstant %5 4
+%58 = OpTypeFunction %5 %5 %5
+%64 = OpConstant %5 4294967295
+%67 = OpTypeVector %5 4
+%69 = OpConstant %5 5
+%76 = OpConstant %5 2
+%80 = OpConstant %5 3
+%121 = OpConstant %13 1
+%123 = OpConstant %13 2
+%125 = OpConstant %13 3
+%127 = OpConstant %13 4
+%140 = OpTypePointer UniformConstant %14
+%153 = OpTypePointer UniformConstant %18
+%166 = OpTypePointer UniformConstant %22
+%170 = OpTypeVector %5 2
 %3 = OpFunction %1 None %2
 %4 = OpLabel
-OpBranch %176
-%176 = OpLabel
+OpBranch %182
+%182 = OpLabel
 %32 = OpAccessChain %31 %28 %33
 %34 = OpLoad %13 %32
-%35 = OpAccessChain %31 %28 %36
-%37 = OpLoad %13 %35
-%38 = OpLoad %5 %30
-%39 = OpConvertFToU %5 %34
-%40 = OpConvertFToU %5 %37
-%41 = OpIAdd %5 %38 %39
-%42 = OpIAdd %5 %40 %38
-%44 = OpAccessChain %43 %9 %33
-%45 = OpLoad %6 %44
-%46 = OpIMul %5 %42 %47
-%48 = OpIAdd %5 %46 %41
-%49 = OpShiftLeftLogical %5 %48 %50
-%51 = OpIMul %5 %48 %50
-%60 = OpFunctionCall %5 %55 %51 %50
+%36 = OpExtInst %13 %35 Floor %34
+%37 = OpFAdd %13 %36 %38
+%39 = OpAccessChain %31 %28 %40
+%41 = OpLoad %13 %39
+%42 = OpExtInst %13 %35 Floor %41
+%43 = OpFAdd %13 %42 %38
+%44 = OpLoad %5 %30
+%45 = OpConvertFToU %5 %37
+%46 = OpConvertFToU %5 %43
+%47 = OpIAdd %5 %44 %45
+%48 = OpIAdd %5 %46 %44
+%50 = OpAccessChain %49 %9 %33
+%51 = OpLoad %6 %50
+%52 = OpIMul %5 %48 %53
+%54 = OpIAdd %5 %52 %47
+%55 = OpShiftLeftLogical %5 %54 %56
+%57 = OpIMul %5 %54 %56
+%66 = OpFunctionCall %5 %61 %57 %56
 OpBeginInvocationInterlockEXT
-%62 = OpImageRead %61 %45 %60 MakeTexelVisible|NonPrivateTexel %63
-%64 = OpCompositeExtract %5 %62 0
-%66 = OpIAdd %5 %60 %36
-%65 = OpImageRead %61 %45 %66 MakeTexelVisible|NonPrivateTexel %63
-%67 = OpCompositeExtract %5 %65 0
-%69 = OpIAdd %5 %60 %70
-%68 = OpImageRead %61 %45 %69 MakeTexelVisible|NonPrivateTexel %63
-%71 = OpCompositeExtract %5 %68 0
-%73 = OpIAdd %5 %60 %74
-%72 = OpImageRead %61 %45 %73 MakeTexelVisible|NonPrivateTexel %63
-%75 = OpCompositeExtract %5 %72 0
-%76 = OpCompositeConstruct %61 %64 %67 %71 %75
-%77 = OpCompositeExtract %5 %76 0
-%78 = OpCompositeExtract %5 %76 1
-%79 = OpCompositeExtract %5 %76 2
-%80 = OpCompositeExtract %5 %76 3
-%81 = OpIAdd %5 %77 %36
-%82 = OpIAdd %5 %78 %70
-%83 = OpIAdd %5 %79 %74
-%84 = OpIAdd %5 %80 %50
-%85 = OpIMul %5 %48 %50
-%86 = OpFunctionCall %5 %55 %85 %50
-%87 = OpCompositeConstruct %61 %81 %81 %81 %81
-OpImageWrite %45 %86 %87 MakeTexelAvailable|NonPrivateTexel %63
-%88 = OpCompositeConstruct %61 %82 %82 %82 %82
-%89 = OpIAdd %5 %86 %36
-OpImageWrite %45 %89 %88 MakeTexelAvailable|NonPrivateTexel %63
-%90 = OpCompositeConstruct %61 %83 %83 %83 %83
-%91 = OpIAdd %5 %86 %70
-OpImageWrite %45 %91 %90 MakeTexelAvailable|NonPrivateTexel %63
-%92 = OpCompositeConstruct %61 %84 %84 %84 %84
-%93 = OpIAdd %5 %86 %74
-OpImageWrite %45 %93 %92 MakeTexelAvailable|NonPrivateTexel %63
-%94 = OpAccessChain %43 %12 %36
-%95 = OpLoad %6 %94
-%96 = OpIMul %5 %48 %50
-%97 = OpImageRead %61 %95 %96 MakeTexelVisible|NonPrivateTexel %63
-%98 = OpCompositeExtract %5 %97 0
-%100 = OpIAdd %5 %96 %36
-%99 = OpImageRead %61 %95 %100 MakeTexelVisible|NonPrivateTexel %63
-%101 = OpCompositeExtract %5 %99 0
-%103 = OpIAdd %5 %96 %70
-%102 = OpImageRead %61 %95 %103 MakeTexelVisible|NonPrivateTexel %63
-%104 = OpCompositeExtract %5 %102 0
-%106 = OpIAdd %5 %96 %74
-%105 = OpImageRead %61 %95 %106 MakeTexelVisible|NonPrivateTexel %63
+%68 = OpImageRead %67 %51 %66 MakeTexelVisible|NonPrivateTexel %69
+%70 = OpCompositeExtract %5 %68 0
+%72 = OpIAdd %5 %66 %40
+%71 = OpImageRead %67 %51 %72 MakeTexelVisible|NonPrivateTexel %69
+%73 = OpCompositeExtract %5 %71 0
+%75 = OpIAdd %5 %66 %76
+%74 = OpImageRead %67 %51 %75 MakeTexelVisible|NonPrivateTexel %69
+%77 = OpCompositeExtract %5 %74 0
+%79 = OpIAdd %5 %66 %80
+%78 = OpImageRead %67 %51 %79 MakeTexelVisible|NonPrivateTexel %69
+%81 = OpCompositeExtract %5 %78 0
+%82 = OpCompositeConstruct %67 %70 %73 %77 %81
+%83 = OpCompositeExtract %5 %82 0
+%84 = OpCompositeExtract %5 %82 1
+%85 = OpCompositeExtract %5 %82 2
+%86 = OpCompositeExtract %5 %82 3
+%87 = OpIAdd %5 %83 %40
+%88 = OpIAdd %5 %84 %76
+%89 = OpIAdd %5 %85 %80
+%90 = OpIAdd %5 %86 %56
+%91 = OpIMul %5 %54 %56
+%92 = OpFunctionCall %5 %61 %91 %56
+%93 = OpCompositeConstruct %67 %87 %87 %87 %87
+OpImageWrite %51 %92 %93 MakeTexelAvailable|NonPrivateTexel %69
+%94 = OpCompositeConstruct %67 %88 %88 %88 %88
+%95 = OpIAdd %5 %92 %40
+OpImageWrite %51 %95 %94 MakeTexelAvailable|NonPrivateTexel %69
+%96 = OpCompositeConstruct %67 %89 %89 %89 %89
+%97 = OpIAdd %5 %92 %76
+OpImageWrite %51 %97 %96 MakeTexelAvailable|NonPrivateTexel %69
+%98 = OpCompositeConstruct %67 %90 %90 %90 %90
+%99 = OpIAdd %5 %92 %80
+OpImageWrite %51 %99 %98 MakeTexelAvailable|NonPrivateTexel %69
+%100 = OpAccessChain %49 %12 %40
+%101 = OpLoad %6 %100
+%102 = OpIMul %5 %54 %56
+%103 = OpImageRead %67 %101 %102 MakeTexelVisible|NonPrivateTexel %69
+%104 = OpCompositeExtract %5 %103 0
+%106 = OpIAdd %5 %102 %40
+%105 = OpImageRead %67 %101 %106 MakeTexelVisible|NonPrivateTexel %69
 %107 = OpCompositeExtract %5 %105 0
-%108 = OpCompositeConstruct %61 %98 %101 %104 %107
-%109 = OpBitcast %26 %108
-%110 = OpCompositeExtract %13 %109 0
-%111 = OpCompositeExtract %13 %109 1
-%112 = OpCompositeExtract %13 %109 2
-%113 = OpCompositeExtract %13 %109 3
-%114 = OpFAdd %13 %110 %115
-%116 = OpFAdd %13 %111 %117
-%118 = OpFAdd %13 %112 %119
-%120 = OpFAdd %13 %113 %121
-%122 = OpIMul %5 %48 %50
-%123 = OpBitcast %5 %114
-%124 = OpBitcast %5 %116
-%125 = OpBitcast %5 %118
-%126 = OpBitcast %5 %120
-%127 = OpCompositeConstruct %61 %123 %123 %123 %123
-OpImageWrite %95 %122 %127 MakeTexelAvailable|NonPrivateTexel %63
-%128 = OpCompositeConstruct %61 %124 %124 %124 %124
-%129 = OpIAdd %5 %122 %36
-OpImageWrite %95 %129 %128 MakeTexelAvailable|NonPrivateTexel %63
-%130 = OpCompositeConstruct %61 %125 %125 %125 %125
-%131 = OpIAdd %5 %122 %70
-OpImageWrite %95 %131 %130 MakeTexelAvailable|NonPrivateTexel %63
-%132 = OpCompositeConstruct %61 %126 %126 %126 %126
-%133 = OpIAdd %5 %122 %74
-OpImageWrite %95 %133 %132 MakeTexelAvailable|NonPrivateTexel %63
-%135 = OpAccessChain %134 %17 %70
-%136 = OpLoad %14 %135
-%137 = OpImageRead %26 %136 %48 MakeTexelVisible|NonPrivateTexel %63
-%138 = OpCompositeExtract %13 %137 0
-%139 = OpCompositeExtract %13 %137 1
-%140 = OpCompositeExtract %13 %137 2
-%141 = OpCompositeExtract %13 %137 3
-%142 = OpFAdd %13 %138 %115
-%143 = OpFAdd %13 %139 %117
-%144 = OpFAdd %13 %140 %119
-%145 = OpFAdd %13 %141 %121
-%146 = OpCompositeConstruct %26 %142 %143 %144 %145
-OpImageWrite %136 %48 %146 MakeTexelAvailable|NonPrivateTexel %63
-%148 = OpAccessChain %147 %21 %74
-%149 = OpLoad %18 %148
-%150 = OpImageRead %26 %149 %48 MakeTexelVisible|NonPrivateTexel %63
-%151 = OpCompositeExtract %13 %150 0
-%152 = OpCompositeExtract %13 %150 1
-%153 = OpCompositeExtract %13 %150 2
-%154 = OpCompositeExtract %13 %150 3
-%155 = OpFAdd %13 %151 %115
-%156 = OpFAdd %13 %152 %117
-%157 = OpFAdd %13 %153 %119
-%158 = OpFAdd %13 %154 %121
-%159 = OpCompositeConstruct %26 %155 %156 %157 %158
-OpImageWrite %149 %48 %159 MakeTexelAvailable|NonPrivateTexel %63
-%161 = OpAccessChain %160 %25 %50
-%162 = OpLoad %22 %161
-%165 = OpCompositeConstruct %164 %41 %42
-%163 = OpImageRead %26 %162 %165 MakeTexelVisible|NonPrivateTexel %63
-%166 = OpCompositeExtract %13 %163 0
-%167 = OpCompositeExtract %13 %163 1
-%168 = OpCompositeExtract %13 %163 2
-%169 = OpCompositeExtract %13 %163 3
-%170 = OpFAdd %13 %166 %115
-%171 = OpFAdd %13 %167 %117
-%172 = OpFAdd %13 %168 %119
-%173 = OpFAdd %13 %169 %121
-%174 = OpCompositeConstruct %164 %41 %42
-%175 = OpCompositeConstruct %26 %170 %171 %172 %173
-OpImageWrite %162 %174 %175 MakeTexelAvailable|NonPrivateTexel %63
+%109 = OpIAdd %5 %102 %76
+%108 = OpImageRead %67 %101 %109 MakeTexelVisible|NonPrivateTexel %69
+%110 = OpCompositeExtract %5 %108 0
+%112 = OpIAdd %5 %102 %80
+%111 = OpImageRead %67 %101 %112 MakeTexelVisible|NonPrivateTexel %69
+%113 = OpCompositeExtract %5 %111 0
+%114 = OpCompositeConstruct %67 %104 %107 %110 %113
+%115 = OpBitcast %26 %114
+%116 = OpCompositeExtract %13 %115 0
+%117 = OpCompositeExtract %13 %115 1
+%118 = OpCompositeExtract %13 %115 2
+%119 = OpCompositeExtract %13 %115 3
+%120 = OpFAdd %13 %116 %121
+%122 = OpFAdd %13 %117 %123
+%124 = OpFAdd %13 %118 %125
+%126 = OpFAdd %13 %119 %127
+%128 = OpIMul %5 %54 %56
+%129 = OpBitcast %5 %120
+%130 = OpBitcast %5 %122
+%131 = OpBitcast %5 %124
+%132 = OpBitcast %5 %126
+%133 = OpCompositeConstruct %67 %129 %129 %129 %129
+OpImageWrite %101 %128 %133 MakeTexelAvailable|NonPrivateTexel %69
+%134 = OpCompositeConstruct %67 %130 %130 %130 %130
+%135 = OpIAdd %5 %128 %40
+OpImageWrite %101 %135 %134 MakeTexelAvailable|NonPrivateTexel %69
+%136 = OpCompositeConstruct %67 %131 %131 %131 %131
+%137 = OpIAdd %5 %128 %76
+OpImageWrite %101 %137 %136 MakeTexelAvailable|NonPrivateTexel %69
+%138 = OpCompositeConstruct %67 %132 %132 %132 %132
+%139 = OpIAdd %5 %128 %80
+OpImageWrite %101 %139 %138 MakeTexelAvailable|NonPrivateTexel %69
+%141 = OpAccessChain %140 %17 %76
+%142 = OpLoad %14 %141
+%143 = OpImageRead %26 %142 %54 MakeTexelVisible|NonPrivateTexel %69
+%144 = OpCompositeExtract %13 %143 0
+%145 = OpCompositeExtract %13 %143 1
+%146 = OpCompositeExtract %13 %143 2
+%147 = OpCompositeExtract %13 %143 3
+%148 = OpFAdd %13 %144 %121
+%149 = OpFAdd %13 %145 %123
+%150 = OpFAdd %13 %146 %125
+%151 = OpFAdd %13 %147 %127
+%152 = OpCompositeConstruct %26 %148 %149 %150 %151
+OpImageWrite %142 %54 %152 MakeTexelAvailable|NonPrivateTexel %69
+%154 = OpAccessChain %153 %21 %80
+%155 = OpLoad %18 %154
+%156 = OpImageRead %26 %155 %54 MakeTexelVisible|NonPrivateTexel %69
+%157 = OpCompositeExtract %13 %156 0
+%158 = OpCompositeExtract %13 %156 1
+%159 = OpCompositeExtract %13 %156 2
+%160 = OpCompositeExtract %13 %156 3
+%161 = OpFAdd %13 %157 %121
+%162 = OpFAdd %13 %158 %123
+%163 = OpFAdd %13 %159 %125
+%164 = OpFAdd %13 %160 %127
+%165 = OpCompositeConstruct %26 %161 %162 %163 %164
+OpImageWrite %155 %54 %165 MakeTexelAvailable|NonPrivateTexel %69
+%167 = OpAccessChain %166 %25 %56
+%168 = OpLoad %22 %167
+%171 = OpCompositeConstruct %170 %47 %48
+%169 = OpImageRead %26 %168 %171 MakeTexelVisible|NonPrivateTexel %69
+%172 = OpCompositeExtract %13 %169 0
+%173 = OpCompositeExtract %13 %169 1
+%174 = OpCompositeExtract %13 %169 2
+%175 = OpCompositeExtract %13 %169 3
+%176 = OpFAdd %13 %172 %121
+%177 = OpFAdd %13 %173 %123
+%178 = OpFAdd %13 %174 %125
+%179 = OpFAdd %13 %175 %127
+%180 = OpCompositeConstruct %170 %47 %48
+%181 = OpCompositeConstruct %26 %176 %177 %178 %179
+OpImageWrite %168 %180 %181 MakeTexelAvailable|NonPrivateTexel %69
 OpEndInvocationInterlockEXT
 OpReturn
 OpFunctionEnd
-%55 = OpFunction %5 None %52
-%53 = OpFunctionParameter %5
-%54 = OpFunctionParameter %5
-%56 = OpLabel
-%57 = OpUDiv %5 %58 %54
-%59 = OpBitwiseAnd %5 %53 %57
-OpReturnValue %59
+%61 = OpFunction %5 None %58
+%59 = OpFunctionParameter %5
+%60 = OpFunctionParameter %5
+%62 = OpLabel
+%63 = OpUDiv %5 %64 %60
+%65 = OpBitwiseAnd %5 %59 %63
+OpReturnValue %65
 OpFunctionEnd
 #endif
