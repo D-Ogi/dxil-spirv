@@ -408,6 +408,7 @@ struct Converter::Impl
 		bool declares_globallycoherent_uav = false;
 		bool declares_rov = false;
 		bool per_sample_shading = false;
+		DXIL::InterpolationMode frag_coord_interpolation = DXIL::InterpolationMode::Undefined;
 		bool waveops_include_helper_lanes = false;
 		bool needs_quad_derivatives = false;
 		String entry_point_name;

@@ -5250,6 +5250,7 @@ void Converter::Impl::emit_builtin_interpolation_decorations(spv::Id variable_id
 			mode = DXIL::InterpolationMode::LinearCentroid;
 		else if (mode == DXIL::InterpolationMode::LinearNoperspectiveSample)
 			mode = DXIL::InterpolationMode::LinearSample;
+		execution_mode_meta.frag_coord_interpolation = mode;
 		emit_interpolation_decorations(variable_id, mode);
 		break;
 
