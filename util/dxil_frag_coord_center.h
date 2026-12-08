@@ -67,9 +67,9 @@ static inline uint8_t dxil_spv_convert_dxbc_interp_flags(uint32_t flags)
 }
 
 static inline bool dxil_spv_frag_coord_needs_pixel_center(bool per_sample_shading, uint8_t interp_mode,
-                                                          uint32_t col, bool spirv_semantics)
+                                                          uint32_t col)
 {
-	if (spirv_semantics || !per_sample_shading || col >= 2)
+	if (!per_sample_shading || col >= 2)
 		return false;
 
 	switch (interp_mode)
