@@ -5224,6 +5224,7 @@ void Converter::Impl::emit_builtin_interpolation_decorations(spv::Id variable_id
 		break;
 
 	case DXIL::Semantic::Position:
+		execution_mode_meta.frag_coord_interpolation = mode;
 		// DXIL emits NoPerspective here, but seems weird to emit that since it's kinda implied.
 		// Normalize the interpolate mode first, then emit.
 		if (mode == DXIL::InterpolationMode::LinearNoperspective)

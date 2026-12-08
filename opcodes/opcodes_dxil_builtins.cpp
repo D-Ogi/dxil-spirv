@@ -1574,6 +1574,10 @@ bool analyze_dxil_instruction_primary_pass(Converter::Impl &impl, const llvm::Ca
 		break;
 	}
 
+	case DXIL::Op::SampleIndex:
+		impl.execution_mode_meta.per_sample_shading = true;
+		break;
+
 	case DXIL::Op::AllocateRayQuery2:
 	{
 		uint32_t rq_flags;

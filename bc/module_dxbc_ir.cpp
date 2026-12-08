@@ -31,6 +31,7 @@
 #include <array>
 
 #include "../dxil.hpp"
+#include "dxil_frag_coord_center.h"
 #include <assert.h>
 
 // dxbc-spirv
@@ -241,19 +242,8 @@ static DXIL::Semantic convert_semantic(ir::BuiltIn builtin)
 
 static DXIL::InterpolationMode convert_interpolation_mode(ir::InterpolationMode mode)
 {
-	switch (mode)
-	{
-	case ir::InterpolationMode::eCentroid:
-		return DXIL::InterpolationMode::LinearCentroid;
-	case ir::InterpolationMode::eNoPerspective:
-		return DXIL::InterpolationMode::LinearNoperspective;
-	case ir::InterpolationMode::eFlat:
-		return DXIL::InterpolationMode::Constant;
-	case ir::InterpolationMode::eSample:
-		return DXIL::InterpolationMode::LinearSample;
-	default:
-		return DXIL::InterpolationMode::Undefined;
-	}
+	return static_cast<DXIL::InterpolationMode>(
+	    dxil_spv_convert_dxbc_interp_flags(static_cast<uint32_t>(mode)));
 }
 
 static DXIL::AtomicBinOp convert_atomic_binop(ir::AtomicOp binop)
