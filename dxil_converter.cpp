@@ -9475,10 +9475,15 @@ ConvertedFunction Converter::Impl::convert_entry_point()
 	spirv_module.set_instruction_instrumentation_info(options.instruction_instrumentation);
 
 	llvm::Function *func = get_entry_point_function(entry_point_meta);
-	if (!func || func->empty())
+	if (func && func->empty())
 	{
 		LOGE("Entry point function '%s' is declared but has no definition.\n",
-		     func ? get_function_name(func).c_str() : "unknown");
+		     get_function_name(func).c_str());
+		return result;
+	}
+	if (!func && execution_model != spv::ExecutionModelTessellationControl)
+	{
+		LOGE("Entry point function 'unknown' is declared but has no definition.\n");
 		return result;
 	}
 
@@ -9530,6 +9535,12 @@ ConvertedFunction Converter::Impl::convert_entry_point()
 
 	if (!emit_execution_modes())
 		return result;
+
+	if (!func && !execution_mode_meta.patch_constant_function)
+	{
+		LOGE("Hull shader entry point has neither control-point nor patch-constant function.\n");
+		return result;
+	}
 
 	if (execution_mode_meta.patch_constant_function)
 	{
