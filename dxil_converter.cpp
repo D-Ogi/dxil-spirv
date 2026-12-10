@@ -1303,9 +1303,11 @@ bool Converter::Impl::emit_srvs(const llvm::MDNode *srvs, const llvm::MDNode *re
 		unsigned bind_register = get_constant_metadata(srv, 4);
 		unsigned range_size = get_constant_metadata(srv, 5);
 
-		if (bind_register == UINT32_MAX || bind_space == UINT32_MAX)
+		if (bind_register == UINT32_MAX)
 		{
-			// This seems to be possible in RT shaders when explicit register() is missing?
+			// Unassigned register (for example, an RT library resource without explicit register()).
+			// bind_space == UINT32_MAX (0xFFFFFFFF, D3D12_OS_RESERVED_REGISTER_SPACE_VALUES_END)
+			// is legal in D3D12 and used by Debug Layer GPU-Based Validation.
 			LOGE("Nonsensical SRV binding detected.\n");
 			return false;
 		}
@@ -1870,9 +1872,11 @@ bool Converter::Impl::emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *re
 		unsigned bind_register = get_constant_metadata(uav, 4);
 		unsigned range_size = get_constant_metadata(uav, 5);
 
-		if (bind_register == UINT32_MAX || bind_space == UINT32_MAX)
+		if (bind_register == UINT32_MAX)
 		{
-			// This seems to be possible in RT shaders when explicit register() is missing?
+			// Unassigned register (for example, an RT library resource without explicit register()).
+			// bind_space == UINT32_MAX (0xFFFFFFFF, D3D12_OS_RESERVED_REGISTER_SPACE_VALUES_END)
+			// is legal in D3D12 and used by Debug Layer GPU-Based Validation.
 			LOGE("Nonsensical UAV binding detected.\n");
 			return false;
 		}
@@ -2532,9 +2536,11 @@ bool Converter::Impl::emit_cbvs(const llvm::MDNode *cbvs, const llvm::MDNode *re
 		if (tracking != cbv_access_tracking.end())
 			dynamically_indexed = tracking->second.dynamically_indexed_cbv;
 
-		if (bind_register == UINT32_MAX || bind_space == UINT32_MAX)
+		if (bind_register == UINT32_MAX)
 		{
-			// This seems to be possible in RT shaders when explicit register() is missing?
+			// Unassigned register (for example, an RT library resource without explicit register()).
+			// bind_space == UINT32_MAX (0xFFFFFFFF, D3D12_OS_RESERVED_REGISTER_SPACE_VALUES_END)
+			// is legal in D3D12 and used by Debug Layer GPU-Based Validation.
 			LOGE("Nonsensical CBV binding detected.\n");
 			return false;
 		}
@@ -2796,9 +2802,11 @@ bool Converter::Impl::emit_samplers(const llvm::MDNode *samplers, const llvm::MD
 		unsigned bind_register = get_constant_metadata(sampler, 4);
 		unsigned range_size = get_constant_metadata(sampler, 5);
 
-		if (bind_register == UINT32_MAX || bind_space == UINT32_MAX)
+		if (bind_register == UINT32_MAX)
 		{
-			// This seems to be possible in RT shaders when explicit register() is missing?
+			// Unassigned register (for example, an RT library resource without explicit register()).
+			// bind_space == UINT32_MAX (0xFFFFFFFF, D3D12_OS_RESERVED_REGISTER_SPACE_VALUES_END)
+			// is legal in D3D12 and used by Debug Layer GPU-Based Validation.
 			LOGE("Nonsensical Sampler binding detected.\n");
 			return false;
 		}
