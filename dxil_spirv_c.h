@@ -518,6 +518,7 @@ typedef enum dxil_spv_option
 	DXIL_SPV_OPTION_SSBO_EXACT_SIZE_METADATA = 61,
 	DXIL_SPV_OPTION_VIEW_INSTANCING_DYNAMIC_DATA = 62,
 	DXIL_SPV_OPTION_GS_PATCH_RING = 63,
+	DXIL_SPV_OPTION_SAMPLE_COUNT_CENTER_PATTERN_BIT = 64,
 	DXIL_SPV_OPTION_INT_MAX = 0x7fffffff
 } dxil_spv_option;
 
@@ -988,6 +989,12 @@ typedef struct dxil_spv_option_gs_patch_ring
 	unsigned va_hi_spec_id;
 	unsigned stride_dwords_spec_id;
 } dxil_spv_option_gs_patch_ring;
+
+typedef struct dxil_spv_option_sample_count_center_pattern_bit
+{
+	dxil_spv_option_base base;
+	dxil_spv_bool enabled;
+} dxil_spv_option_sample_count_center_pattern_bit;
 
 /* Gets the ABI version used to build this library. Used to detect API/ABI mismatches. */
 DXIL_SPV_PUBLIC_API void dxil_spv_get_version(unsigned *major, unsigned *minor, unsigned *patch);

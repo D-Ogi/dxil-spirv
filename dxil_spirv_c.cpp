@@ -1577,6 +1577,15 @@ dxil_spv_result dxil_spv_converter_add_option(dxil_spv_converter converter, cons
 		break;
 	}
 
+	case DXIL_SPV_OPTION_SAMPLE_COUNT_CENTER_PATTERN_BIT:
+	{
+		OptionSampleCountCenterPatternBit helper;
+		auto *opt = reinterpret_cast<const dxil_spv_option_sample_count_center_pattern_bit *>(option);
+		helper.enabled = opt->enabled == DXIL_SPV_TRUE;
+		converter->options.emplace_back(duplicate(helper));
+		break;
+	}
+
 	case DXIL_SPV_OPTION_VIEW_INSTANCING:
 	{
 		OptionViewInstancing helper;

@@ -788,6 +788,7 @@ struct Converter::Impl
 		bool dual_source_blending = false;
 		unsigned rasterizer_sample_count = 0;
 		bool rasterizer_sample_count_spec_constant = true;
+		bool sample_count_center_pattern_bit = false;
 		Vector<unsigned> output_swizzles;
 		String shader_source_file;
 		String entry_point;

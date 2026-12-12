@@ -10432,6 +10432,10 @@ void Converter::Impl::set_option(const OptionBase &cap)
 		break;
 	}
 
+	case Option::SampleCountCenterPatternBit:
+		options.sample_count_center_pattern_bit = static_cast<const OptionSampleCountCenterPatternBit &>(cap).enabled;
+		break;
+
 	case Option::ViewInstancing:
 	{
 		auto &inst = static_cast<const OptionViewInstancing &>(cap);

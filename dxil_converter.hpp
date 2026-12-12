@@ -296,6 +296,7 @@ enum class Option : uint32_t
 	SSBOExactSizeMetadata = 61,
 	ViewInstancingDynamicData = 62,
 	GSPatchRing = 63,
+	SampleCountCenterPatternBit = 64,
 	Count
 };
 
@@ -1019,6 +1020,16 @@ struct OptionGSPatchRing : OptionBase
 	uint32_t va_lo_spec_id = 1020;
 	uint32_t va_hi_spec_id = 1021;
 	uint32_t stride_dwords_spec_id = 1022;
+};
+
+struct OptionSampleCountCenterPatternBit : OptionBase
+{
+	OptionSampleCountCenterPatternBit()
+	    : OptionBase(Option::SampleCountCenterPatternBit)
+	{
+	}
+
+	bool enabled = false;
 };
 
 struct DescriptorTableEntry

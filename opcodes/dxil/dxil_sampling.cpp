@@ -1228,6 +1228,14 @@ bool emit_get_dimensions_instruction(Converter::Impl &impl, const llvm::CallInst
 			samples_op->add_id(image_id);
 			impl.add(samples_op);
 			levels_or_samples_id = samples_op->id;
+
+			if (impl.options.sample_count_center_pattern_bit)
+			{
+				auto *masked_op = impl.allocate(spv::OpBitwiseAnd, builder.makeUintType(32));
+				masked_op->add_ids({ levels_or_samples_id, builder.makeUintConstant(0xffffu) });
+				impl.add(masked_op);
+				levels_or_samples_id = masked_op->id;
+			}
 		}
 		else if (is_texture_uav)
 		{
@@ -2072,7 +2080,16 @@ static spv::Id build_rasterizer_sample_count(Converter::Impl &impl)
 
 bool emit_get_render_target_sample_count(Converter::Impl &impl, const llvm::CallInst *instruction)
 {
-	impl.rewrite_value(instruction, build_rasterizer_sample_count(impl));
+	spv::Id count_id = build_rasterizer_sample_count(impl);
+	if (impl.options.sample_count_center_pattern_bit)
+	{
+		auto &builder = impl.builder();
+		auto *masked_op = impl.allocate(spv::OpBitwiseAnd, instruction, builder.makeUintType(32));
+		masked_op->add_ids({ count_id, builder.makeUintConstant(0xffffu) });
+		impl.add(masked_op);
+		return true;
+	}
+	impl.rewrite_value(instruction, count_id);
 	return true;
 }
 
@@ -2090,7 +2107,7 @@ bool emit_get_sample_position(Converter::Impl &impl, const llvm::CallInst *instr
 {
 	auto &builder = impl.builder();
 
-	spv::Id sample_count_id;
+	spv::Id raw_sample_count_id;
 	if (image)
 	{
 		spv::Id image_id = impl.get_id_for_value(instruction->getOperand(1));
@@ -2098,11 +2115,30 @@ bool emit_get_sample_position(Converter::Impl &impl, const llvm::CallInst *instr
 		auto *query_samples_op = impl.allocate(spv::OpImageQuerySamples, builder.makeUintType(32));
 		query_samples_op->add_id(image_id);
 		impl.add(query_samples_op);
-		sample_count_id = query_samples_op->id;
+		raw_sample_count_id = query_samples_op->id;
 	}
 	else
 	{
-		sample_count_id = build_rasterizer_sample_count(impl);
+		raw_sample_count_id = build_rasterizer_sample_count(impl);
+	}
+
+	spv::Id sample_count_id = raw_sample_count_id;
+	spv::Id not_center_id = 0;
+	if (impl.options.sample_count_center_pattern_bit)
+	{
+		auto *masked_op = impl.allocate(spv::OpBitwiseAnd, builder.makeUintType(32));
+		masked_op->add_ids({ raw_sample_count_id, builder.makeUintConstant(0xffffu) });
+		impl.add(masked_op);
+		sample_count_id = masked_op->id;
+
+		auto *center_bit_op = impl.allocate(spv::OpBitwiseAnd, builder.makeUintType(32));
+		center_bit_op->add_ids({ raw_sample_count_id, builder.makeUintConstant(0x10000u) });
+		impl.add(center_bit_op);
+
+		auto *is_not_center_op = impl.allocate(spv::OpIEqual, builder.makeBoolType());
+		is_not_center_op->add_ids({ center_bit_op->id, builder.makeUintConstant(0) });
+		impl.add(is_not_center_op);
+		not_center_id = is_not_center_op->id;
 	}
 
 	spv::Id sample_index_id = impl.get_id_for_value(instruction->getOperand(image ? 2 : 1));
@@ -2134,8 +2170,17 @@ bool emit_get_sample_position(Converter::Impl &impl, const llvm::CallInst *instr
 	cmp_op->add_ids({ cmp0_op->id, cmp1_op->id });
 	impl.add(cmp_op);
 
+	spv::Id use_lut_id = cmp_op->id;
+	if (not_center_id)
+	{
+		auto *cmp_center_op = impl.allocate(spv::OpLogicalAnd, builder.makeBoolType());
+		cmp_center_op->add_ids({ use_lut_id, not_center_id });
+		impl.add(cmp_center_op);
+		use_lut_id = cmp_center_op->id;
+	}
+
 	auto *final_lut_index_op = impl.allocate(spv::OpSelect, builder.makeUintType(32));
-	final_lut_index_op->add_ids({ cmp_op->id, lut_offset_op->id, builder.makeUintConstant(0) });
+	final_lut_index_op->add_ids({ use_lut_id, lut_offset_op->id, builder.makeUintConstant(0) });
 	impl.add(final_lut_index_op);
 
 	spv::Id vec2_type = builder.makeVectorType(builder.makeFloatType(32), 2);
