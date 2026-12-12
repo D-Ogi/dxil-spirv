@@ -991,8 +991,11 @@ bool emit_get_dimensions_instruction(Converter::Impl &impl, const llvm::CallInst
 
 	spv::Id levels_or_samples_id = 0;
 	Operation *dimensions_op = nullptr;
+	Operation *raw_uav_dimensions_op = nullptr;
+	spv::Id raw_uav_dim_type_id = 0;
 	auto &access_meta = impl.llvm_composite_meta[instruction];
 	uint32_t num_coords = 0;
+	uint32_t raw_uav_num_coords = 0;
 	bool has_samples = false;
 	bool has_lod = false;
 	bool is_texture_uav = false;
@@ -1064,6 +1067,8 @@ bool emit_get_dimensions_instruction(Converter::Impl &impl, const llvm::CallInst
 		spv::Id dim_type_id = builder.makeUintType(32);
 		if (num_coords > 1)
 			dim_type_id = builder.makeVectorType(dim_type_id, num_coords);
+		raw_uav_num_coords = num_coords;
+		raw_uav_dim_type_id = dim_type_id;
 
 		// 22.4.14 resinfo. Querying for mip level out of range should return 0.
 		spv::Id level_in_range_id = 0;
@@ -1075,6 +1080,8 @@ bool emit_get_dimensions_instruction(Converter::Impl &impl, const llvm::CallInst
 			if (has_lod)
 				dimensions_op->add_id(impl.get_id_for_value(instruction->getOperand(2)));
 			impl.add(dimensions_op);
+			if (is_texture_uav)
+				raw_uav_dimensions_op = dimensions_op;
 
 			if (has_lod)
 			{
@@ -1222,9 +1229,42 @@ bool emit_get_dimensions_instruction(Converter::Impl &impl, const llvm::CallInst
 			impl.add(samples_op);
 			levels_or_samples_id = samples_op->id;
 		}
+		else if (is_texture_uav)
+		{
+			// Bound texture UAVs always have 1 mip level, while unbound NULL texture UAVs
+			// return 0 from OpImageQuerySize and must report 0 in .w (even when mipLevel > 0).
+			if (!raw_uav_dimensions_op)
+			{
+				raw_uav_dimensions_op = impl.allocate(spv::OpImageQuerySize, raw_uav_dim_type_id);
+				raw_uav_dimensions_op->add_id(image_id);
+				impl.add(raw_uav_dimensions_op);
+			}
+
+			spv::Id raw_x_id = raw_uav_dimensions_op->id;
+			if (raw_uav_num_coords > 1)
+			{
+				auto *extract_x = impl.allocate(spv::OpCompositeExtract, builder.makeUintType(32));
+				extract_x->add_id(raw_x_id);
+				extract_x->add_literal(0);
+				impl.add(extract_x);
+				raw_x_id = extract_x->id;
+			}
+
+			auto *is_bound_op = impl.allocate(spv::OpINotEqual, builder.makeBoolType());
+			is_bound_op->add_id(raw_x_id);
+			is_bound_op->add_id(builder.makeUintConstant(0));
+			impl.add(is_bound_op);
+
+			auto *levels_select = impl.allocate(spv::OpSelect, builder.makeUintType(32));
+			levels_select->add_id(is_bound_op->id);
+			levels_select->add_id(builder.makeUintConstant(1));
+			levels_select->add_id(builder.makeUintConstant(0));
+			impl.add(levels_select);
+			levels_or_samples_id = levels_select->id;
+		}
 		else
 		{
-			levels_or_samples_id = builder.makeUintConstant(is_texture_uav ? 1u : 0u);
+			levels_or_samples_id = builder.makeUintConstant(0);
 		}
 	}
 

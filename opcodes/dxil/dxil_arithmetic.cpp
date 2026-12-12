@@ -660,8 +660,10 @@ bool emit_dxil_std450_trinary_instruction(GLSLstd450 opcode, Converter::Impl &im
 	if (!impl.glsl_std450_ext)
 		impl.glsl_std450_ext = builder.import("GLSL.std.450");
 
-	bool is_precise = type_may_require_precise(instruction->getType()) &&
-	                  (instruction->hasMetadata("dx.precise") || impl.options.force_precise);
+	// DXIL::Op::Fma (SM 5.0 dfma) must always remain a single-rounding fused multiply-add.
+	bool is_precise = opcode == GLSLstd450Fma ||
+	                  (type_may_require_precise(instruction->getType()) &&
+	                   (instruction->hasMetadata("dx.precise") || impl.options.force_precise));
 
 	Operation *op = impl.allocate(spv::OpExtInst, instruction);
 	op->add_id(impl.glsl_std450_ext);
@@ -1684,14 +1686,27 @@ bool emit_legacy_double_conv_instruction(spv::Op opcode, Converter::Impl &impl, 
 	if (opcode != spv::OpFConvert)
 	{
 		auto &builder = impl.builder();
+		spv::Id f64_type = builder.makeFloatType(64);
 		// Clamp to target range.
 		if (!impl.glsl_std450_ext)
 			impl.glsl_std450_ext = builder.import("GLSL.std.450");
 
-		auto *clamp_op = impl.allocate(spv::OpExtInst, builder.makeFloatType(64));
+		// D3D11/DXIL dtoi/dtou saturates NaN to 0; GLSLstd450NClamp(NaN, min, max) returns min.
+		auto *is_ordered_op = impl.allocate(spv::OpFOrdEqual, builder.makeBoolType());
+		is_ordered_op->add_id(input_value);
+		is_ordered_op->add_id(input_value);
+		impl.add(is_ordered_op);
+
+		auto *sanitized_op = impl.allocate(spv::OpSelect, f64_type);
+		sanitized_op->add_id(is_ordered_op->id);
+		sanitized_op->add_id(input_value);
+		sanitized_op->add_id(builder.makeDoubleConstant(0.0));
+		impl.add(sanitized_op);
+
+		auto *clamp_op = impl.allocate(spv::OpExtInst, f64_type);
 		clamp_op->add_id(impl.glsl_std450_ext);
 		clamp_op->add_literal(GLSLstd450NClamp);
-		clamp_op->add_id(input_value);
+		clamp_op->add_id(sanitized_op->id);
 		clamp_op->add_id(builder.makeDoubleConstant(opcode == spv::OpConvertFToU ? 0.0 : double(INT32_MIN)));
 		clamp_op->add_id(builder.makeDoubleConstant(opcode == spv::OpConvertFToU ? double(UINT32_MAX) : double(INT32_MAX)));
 
