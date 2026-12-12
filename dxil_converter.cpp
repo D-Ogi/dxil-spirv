@@ -4944,28 +4944,6 @@ static unsigned get_geometry_shader_stream_index(const llvm::MDNode *node)
 	return 0;
 }
 
-static void build_geometry_stream_row_offsets(unsigned offsets[4], const llvm::MDNode *outputs_node)
-{
-	unsigned row_count_for_geometry_stream[4] = {};
-	for (unsigned i = 0; i < outputs_node->getNumOperands(); i++)
-	{
-		auto *output = llvm::cast<llvm::MDNode>(outputs_node->getOperand(i));
-		unsigned geometry_stream = get_geometry_shader_stream_index(output);
-		if (geometry_stream < 4)
-		{
-			auto start_row = get_constant_metadata(output, 8);
-			auto rows = get_constant_metadata(output, 6);
-			auto end_rows = rows + start_row;
-			if (end_rows > row_count_for_geometry_stream[geometry_stream])
-				row_count_for_geometry_stream[geometry_stream] = end_rows;
-		}
-	}
-
-	for (unsigned row = 0; row < 4; row++)
-		for (unsigned i = 0; i < row; i++)
-			offsets[row] += row_count_for_geometry_stream[i];
-}
-
 static bool system_value_is_rasterizer_feeding_only(DXIL::Semantic semantic)
 {
 	switch (semantic)
@@ -5005,12 +4983,6 @@ bool Converter::Impl::emit_stage_output_variables()
 	                            execution_model == spv::ExecutionModelMeshEXT);
 	if (auto_patch_location)
 		patch_location_offset = 0;
-
-	// If we have multiple geometry streams, need to hallucinate locations.
-	// This is okay since we're not going to support multi-stream rasterization anyways.
-	unsigned start_row_for_geometry_stream[4] = {};
-	if (execution_model == spv::ExecutionModelGeometry)
-		build_geometry_stream_row_offsets(start_row_for_geometry_stream, outputs_node);
 
 	for (unsigned i = 0; i < outputs_node->getNumOperands(); i++)
 	{
@@ -5121,7 +5093,7 @@ bool Converter::Impl::emit_stage_output_variables()
 					builder.addDecoration(meta.xfb_variable_id, spv::DecorationOffset, xfb.offset);
 					builder.addDecoration(meta.xfb_variable_id, spv::DecorationXfbStride, xfb.stride);
 					builder.addDecoration(meta.xfb_variable_id, spv::DecorationXfbBuffer, xfb.buffer_index);
-					builder.addDecoration(meta.xfb_variable_id, spv::DecorationLocation, start_row + start_row_for_geometry_stream[stream]);
+					builder.addDecoration(meta.xfb_variable_id, spv::DecorationLocation, start_row);
 					if (start_col)
 						builder.addDecoration(meta.xfb_variable_id, spv::DecorationComponent, start_col);
 					if (stream)
@@ -5282,9 +5254,6 @@ bool Converter::Impl::emit_stage_output_variables()
 			}
 
 			VulkanStageIO vk_output = { start_row, start_col };
-
-			if (execution_model == spv::ExecutionModelGeometry && geometry_stream < 4)
-				vk_output.location += start_row_for_geometry_stream[geometry_stream];
 
 			if (resource_mapping_iface)
 			{
