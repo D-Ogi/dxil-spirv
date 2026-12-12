@@ -1040,6 +1040,7 @@ DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_parsed_blob_get_entry_point_name(dx
 DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_parsed_blob_get_entry_point_demangled_name(dxil_spv_parsed_blob blob,
                                                                                         unsigned index,
                                                                                         const char **demangled_entry);
+DXIL_SPV_PUBLIC_API dxil_spv_bool dxil_spv_parsed_blob_has_function(dxil_spv_parsed_blob blob, const char *entry);
 
 #ifdef DXIL_SPV_ENABLE_EXPERIMENTAL_WORKGRAPHS
 /* The position of the entry point in the RDAT function table of a library, which is the export order.

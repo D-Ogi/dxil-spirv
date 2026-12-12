@@ -594,16 +594,29 @@ dxil_spv_result dxil_spv_parsed_blob_get_entry_index_by_name(dxil_spv_parsed_blo
                                                              const char *entry,
                                                              unsigned *index)
 {
-    for (size_t i = 0, n = blob->entry_points.size(); i < n; i++)
+	if (!blob || !entry || !index)
+		return DXIL_SPV_ERROR_INVALID_ARGUMENT;
+
+	bool mangled = is_mangled_entry_point(entry);
+	for (size_t i = 0, n = blob->entry_points.size(); i < n; i++)
 	{
-        if (blob->entry_points[i].demangled == entry || blob->entry_points[i].mangled == entry)
-        {
-            *index = unsigned(i);
-            return DXIL_SPV_SUCCESS;
-        }
+		if (mangled ? mangled_entry_points_equal(blob->entry_points[i].mangled.c_str(), entry)
+		            : (blob->entry_points[i].demangled == entry))
+		{
+			*index = unsigned(i);
+			return DXIL_SPV_SUCCESS;
+		}
 	}
 
-    return DXIL_SPV_ERROR_GENERIC;
+	return DXIL_SPV_ERROR_GENERIC;
+}
+
+dxil_spv_bool dxil_spv_parsed_blob_has_function(dxil_spv_parsed_blob blob, const char *entry)
+{
+	if (!blob || !entry)
+		return DXIL_SPV_FALSE;
+
+	return Converter::has_function(blob->bc, entry) ? DXIL_SPV_TRUE : DXIL_SPV_FALSE;
 }
 
 dxil_spv_result dxil_spv_parsed_blob_get_num_entry_points(dxil_spv_parsed_blob blob, unsigned *count)
@@ -632,7 +645,7 @@ dxil_spv_result dxil_spv_parsed_blob_get_entry_point_export_index(dxil_spv_parse
 	auto &mangled = blob->entry_points[index].mangled;
 	for (size_t i = 0, n = blob->rdat_function_names.size(); i < n; i++)
 	{
-		if (blob->rdat_function_names[i] == mangled)
+		if (mangled_entry_points_equal(blob->rdat_function_names[i].c_str(), mangled.c_str()))
 		{
 			*export_index = unsigned(i);
 			return DXIL_SPV_SUCCESS;

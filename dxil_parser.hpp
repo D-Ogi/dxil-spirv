@@ -81,5 +81,7 @@ private:
 };
 
 bool is_mangled_entry_point(const char *user);
+const char *strip_mangled_prefix(const char *name);
+bool mangled_entry_points_equal(const char *a, const char *b);
 String demangle_entry_point(const String &entry);
 } // namespace dxil_spv

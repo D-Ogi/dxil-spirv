@@ -4223,6 +4223,8 @@ spv::Id Converter::Impl::get_id_for_value(const llvm::Value *value, unsigned for
 static llvm::MDNode *get_entry_point_meta(const llvm::Module &module, const char *entry)
 {
 	auto *ep_meta = module.getNamedMetadata("dx.entryPoints");
+	if (!ep_meta)
+		return nullptr;
 	unsigned num_entry_points = ep_meta->getNumOperands();
 	for (unsigned i = 0; i < num_entry_points; i++)
 	{
@@ -4272,6 +4274,8 @@ Vector<String> Converter::get_entry_points(const LLVMBCParser &parser)
 	Vector<String> result;
 	auto &module = parser.get_module();
 	auto *ep_meta = module.getNamedMetadata("dx.entryPoints");
+	if (!ep_meta)
+		return result;
 
 	unsigned num_entry_points = ep_meta->getNumOperands();
 	result.reserve(num_entry_points);
@@ -4292,10 +4296,39 @@ Vector<String> Converter::get_entry_points(const LLVMBCParser &parser)
 
 bool Converter::entry_point_matches(const String &mangled, const char *user)
 {
+	if (!user)
+		return false;
+
 	if (is_mangled_entry_point(user))
-		return mangled == user;
+		return mangled_entry_points_equal(mangled.c_str(), user);
 	else
 		return demangle_entry_point(mangled) == user;
+}
+
+bool Converter::has_function(const LLVMBCParser &parser, const char *entry)
+{
+	if (!entry)
+		return false;
+
+	auto &module = parser.get_module();
+#ifdef HAVE_LLVMBC
+	for (const llvm::Function *func : module)
+	{
+		if (!func || func->empty())
+			continue;
+		if (entry_point_matches(func->getName(), entry))
+			return true;
+	}
+#else
+	for (const llvm::Function &func : module)
+	{
+		if (func.empty())
+			continue;
+		if (entry_point_matches(String(func.getName().str().c_str()), entry))
+			return true;
+	}
+#endif
+	return false;
 }
 
 static String get_entry_point_name(llvm::MDNode *node)

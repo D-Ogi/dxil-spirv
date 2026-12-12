@@ -34,6 +34,9 @@ namespace dxil_spv
 {
 bool is_mangled_entry_point(const char *user)
 {
+	if (!user)
+		return false;
+
 	// The mangling algorithm is intentionally left undefined in spec.
 	// However, the mangling scheme clearly follows MSVC here.
 	// The format we're looking for is:
@@ -48,19 +51,82 @@ bool is_mangled_entry_point(const char *user)
 	return mangle_end != nullptr;
 }
 
+const char *strip_mangled_prefix(const char *name)
+{
+	if (name && name[0] == '\x01')
+		return name + 1;
+	return name;
+}
+
+bool mangled_entry_points_equal(const char *a, const char *b)
+{
+	if (!a || !b)
+		return false;
+	return strcmp(strip_mangled_prefix(a), strip_mangled_prefix(b)) == 0;
+}
+
 String demangle_entry_point(const String &entry)
 {
 	auto start_idx = entry.find_first_of('?');
-	if (start_idx == std::string::npos)
+	if (start_idx == String::npos)
 		return entry;
 
 	start_idx++;
 
-	auto end_idx = entry.find_first_of('@', start_idx);
-	if (end_idx == std::string::npos)
+	auto first_end = entry.find_first_of('@', start_idx);
+	if (first_end == String::npos)
 		return entry;
 
-	return entry.substr(start_idx, end_idx - start_idx);
+	// Fast path for global (non-namespaced) symbols: ?Func@@...
+	if (first_end + 1 < entry.size() && entry[first_end + 1] == '@')
+		return entry.substr(start_idx, first_end - start_idx);
+
+	// Qualified MSVC name: ?Name@Inner@Outer@@... with optional 0-9 back-references.
+	Vector<String> parts;
+	Vector<String> unique_names;
+	size_t pos = start_idx;
+	bool found_terminator = false;
+
+	while (pos < entry.size())
+	{
+		if (entry[pos] == '@')
+		{
+			found_terminator = true;
+			break;
+		}
+
+		if (entry[pos] >= '0' && entry[pos] <= '9')
+		{
+			size_t backref = size_t(entry[pos] - '0');
+			if (backref >= unique_names.size())
+				break;
+			parts.push_back(unique_names[backref]);
+			pos++;
+			continue;
+		}
+
+		auto next_at = entry.find_first_of('@', pos);
+		if (next_at == String::npos)
+			break;
+
+		String comp = entry.substr(pos, next_at - pos);
+		if (unique_names.size() < 10)
+			unique_names.push_back(comp);
+		parts.push_back(std::move(comp));
+		pos = next_at + 1;
+	}
+
+	if (!found_terminator || parts.empty())
+		return entry.substr(start_idx, first_end - start_idx);
+
+	String result;
+	for (size_t i = parts.size(); i > 0; i--)
+	{
+		if (!result.empty())
+			result += "::";
+		result += parts[i - 1];
+	}
+	return result;
 }
 
 Vector<uint8_t> &DXILContainerParser::get_blob()
