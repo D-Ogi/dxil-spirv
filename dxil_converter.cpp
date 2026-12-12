@@ -5242,6 +5242,27 @@ bool Converter::Impl::emit_stage_output_variables()
 		else if (system_value != DXIL::Semantic::User)
 		{
 			emit_builtin_decoration(variable_id, system_value, spv::StorageClassOutput);
+			if (options.mirror_position_output_location &&
+			    system_value == DXIL::Semantic::Position &&
+			    !masked_output &&
+			    execution_model != spv::ExecutionModelFragment &&
+			    execution_model != spv::ExecutionModelMeshEXT)
+			{
+				auto mirror_name = variable_name;
+				mirror_name += "_LocationMirror";
+				spv::Id mirror_id = create_variable(spv::StorageClassOutput, type_id, mirror_name.c_str());
+				if (effective_element_type != actual_element_type && component_type_is_16bit(actual_element_type))
+					builder.addDecoration(mirror_id, spv::DecorationRelaxedPrecision);
+				if (geometry_stream != 0)
+				{
+					builder.addCapability(spv::CapabilityGeometryStreams);
+					builder.addDecoration(mirror_id, spv::DecorationStream, geometry_stream);
+				}
+				builder.addDecoration(mirror_id, spv::DecorationLocation, start_row);
+				if (start_col != 0)
+					builder.addDecoration(mirror_id, spv::DecorationComponent, start_col);
+				output_elements_meta[element_id].mirror_id = mirror_id;
+			}
 		}
 		else
 		{
@@ -8503,6 +8524,19 @@ CFGNode *Converter::Impl::build_hull_passthrough_function(CFGNodePool &pool)
 		store_op->add_id(output_chain->id);
 		store_op->add_id(load_op->id);
 		entry->ir.operations.push_back(store_op);
+
+		if (output_elements_meta[element_id].mirror_id)
+		{
+			auto *mirror_chain = allocate(spv::OpAccessChain, builder.makePointer(spv::StorageClassOutput, type_id));
+			mirror_chain->add_id(output_elements_meta[element_id].mirror_id);
+			mirror_chain->add_id(load_cipd_op->id);
+			entry->ir.operations.push_back(mirror_chain);
+
+			auto *mirror_store = allocate(spv::OpStore);
+			mirror_store->add_id(mirror_chain->id);
+			mirror_store->add_id(load_op->id);
+			entry->ir.operations.push_back(mirror_store);
+		}
 	}
 
 	entry->ir.terminator.type = Terminator::Type::Return;
@@ -10434,6 +10468,10 @@ void Converter::Impl::set_option(const OptionBase &cap)
 
 	case Option::SampleCountCenterPatternBit:
 		options.sample_count_center_pattern_bit = static_cast<const OptionSampleCountCenterPatternBit &>(cap).enabled;
+		break;
+
+	case Option::MirrorPositionOutputLocation:
+		options.mirror_position_output_location = static_cast<const OptionMirrorPositionOutputLocation &>(cap).enabled;
 		break;
 
 	case Option::ViewInstancing:

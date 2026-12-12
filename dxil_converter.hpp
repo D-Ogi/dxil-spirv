@@ -297,6 +297,7 @@ enum class Option : uint32_t
 	ViewInstancingDynamicData = 62,
 	GSPatchRing = 63,
 	SampleCountCenterPatternBit = 64,
+	MirrorPositionOutputLocation = 65,
 	Count
 };
 
@@ -1026,6 +1027,16 @@ struct OptionSampleCountCenterPatternBit : OptionBase
 {
 	OptionSampleCountCenterPatternBit()
 	    : OptionBase(Option::SampleCountCenterPatternBit)
+	{
+	}
+
+	bool enabled = false;
+};
+
+struct OptionMirrorPositionOutputLocation : OptionBase
+{
+	OptionMirrorPositionOutputLocation()
+	    : OptionBase(Option::MirrorPositionOutputLocation)
 	{
 	}
 

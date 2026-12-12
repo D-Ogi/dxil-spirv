@@ -1586,6 +1586,15 @@ dxil_spv_result dxil_spv_converter_add_option(dxil_spv_converter converter, cons
 		break;
 	}
 
+	case DXIL_SPV_OPTION_MIRROR_POSITION_OUTPUT_LOCATION:
+	{
+		OptionMirrorPositionOutputLocation helper;
+		auto *opt = reinterpret_cast<const dxil_spv_option_mirror_position_output_location *>(option);
+		helper.enabled = opt->enabled == DXIL_SPV_TRUE;
+		converter->options.emplace_back(duplicate(helper));
+		break;
+	}
+
 	case DXIL_SPV_OPTION_VIEW_INSTANCING:
 	{
 		OptionViewInstancing helper;

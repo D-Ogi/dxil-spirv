@@ -618,6 +618,7 @@ struct Converter::Impl
 		DXIL::ComponentType component_type;
 		unsigned semantic_offset;
 		DXIL::Semantic semantic;
+		spv::Id mirror_id = 0;
 	};
 
 	struct ElementPatchMeta : ElementMeta
@@ -789,6 +790,7 @@ struct Converter::Impl
 		unsigned rasterizer_sample_count = 0;
 		bool rasterizer_sample_count_spec_constant = true;
 		bool sample_count_center_pattern_bit = false;
+		bool mirror_position_output_location = false;
 		Vector<unsigned> output_swizzles;
 		String shader_source_file;
 		String entry_point;

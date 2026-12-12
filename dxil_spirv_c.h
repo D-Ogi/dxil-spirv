@@ -519,6 +519,7 @@ typedef enum dxil_spv_option
 	DXIL_SPV_OPTION_VIEW_INSTANCING_DYNAMIC_DATA = 62,
 	DXIL_SPV_OPTION_GS_PATCH_RING = 63,
 	DXIL_SPV_OPTION_SAMPLE_COUNT_CENTER_PATTERN_BIT = 64,
+	DXIL_SPV_OPTION_MIRROR_POSITION_OUTPUT_LOCATION = 65,
 	DXIL_SPV_OPTION_INT_MAX = 0x7fffffff
 } dxil_spv_option;
 
@@ -995,6 +996,12 @@ typedef struct dxil_spv_option_sample_count_center_pattern_bit
 	dxil_spv_option_base base;
 	dxil_spv_bool enabled;
 } dxil_spv_option_sample_count_center_pattern_bit;
+
+typedef struct dxil_spv_option_mirror_position_output_location
+{
+	dxil_spv_option_base base;
+	dxil_spv_bool enabled;
+} dxil_spv_option_mirror_position_output_location;
 
 /* Gets the ABI version used to build this library. Used to detect API/ABI mismatches. */
 DXIL_SPV_PUBLIC_API void dxil_spv_get_version(unsigned *major, unsigned *minor, unsigned *patch);

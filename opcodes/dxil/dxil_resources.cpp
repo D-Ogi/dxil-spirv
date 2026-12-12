@@ -674,6 +674,7 @@ bool emit_store_output_instruction(Converter::Impl &impl, const llvm::CallInst *
 	uint32_t num_cols = builder.getNumTypeComponents(output_type_id);
 
 	bool arrayed_output = num_cols > 1 || row_index || is_control_point_output;
+	unsigned col_idx = 0;
 
 	if (arrayed_output)
 	{
@@ -717,6 +718,7 @@ bool emit_store_output_instruction(Converter::Impl &impl, const llvm::CallInst *
 				}
 			}
 
+			col_idx = col;
 			op->add_id(builder.makeUintConstant(col));
 		}
 
@@ -752,13 +754,50 @@ bool emit_store_output_instruction(Converter::Impl &impl, const llvm::CallInst *
 		}
 	}
 
+	spv::Id fixed_store_value = impl.fixup_store_type_io(meta.component_type, 1, store_value);
+
 	Operation *op = impl.allocate(spv::OpStore);
 
 	if (!arrayed_output)
 		op->flags |= Operation::StageOutputWriteAnalysis;
 
-	op->add_ids({ ptr_id, impl.fixup_store_type_io(meta.component_type, 1, store_value) });
+	op->add_ids({ ptr_id, fixed_store_value });
 	impl.add(op);
+
+	if (meta.mirror_id)
+	{
+		spv::Id mirror_ptr_id;
+		if (arrayed_output)
+		{
+			Operation *mirror_chain = impl.allocate(
+			    spv::OpAccessChain,
+			    builder.makePointer(spv::StorageClassOutput, builder.getScalarTypeId(output_type_id)));
+			mirror_ptr_id = mirror_chain->id;
+
+			if (!is_control_point_output)
+				mirror_chain->flags |= Operation::StageOutputWriteAnalysis;
+
+			mirror_chain->add_id(meta.mirror_id);
+			if (is_control_point_output)
+				mirror_chain->add_id(build_load_invocation_id(impl));
+			if (row_index)
+				mirror_chain->add_id(impl.get_id_for_value(instruction->getOperand(2)));
+			if (num_cols > 1)
+				mirror_chain->add_id(builder.makeUintConstant(col_idx));
+
+			impl.add(mirror_chain);
+		}
+		else
+		{
+			mirror_ptr_id = meta.mirror_id;
+		}
+
+		Operation *mirror_store = impl.allocate(spv::OpStore);
+		if (!arrayed_output)
+			mirror_store->flags |= Operation::StageOutputWriteAnalysis;
+		mirror_store->add_ids({ mirror_ptr_id, fixed_store_value });
+		impl.add(mirror_store);
+	}
 	return true;
 }
 
