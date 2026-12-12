@@ -1088,6 +1088,19 @@ bool emit_split_double_instruction(Converter::Impl &impl, const llvm::CallInst *
 	return true;
 }
 
+bool emit_cycle_counter_legacy_instruction(Converter::Impl &impl, const llvm::CallInst *instruction)
+{
+	auto &builder = impl.builder();
+	builder.addExtension("SPV_KHR_shader_clock");
+	builder.addCapability(spv::CapabilityShaderClockKHR);
+
+	Operation *op = impl.allocate(spv::OpReadClockKHR, instruction,
+	                              builder.makeVectorType(builder.makeUintType(32), 2));
+	op->add_id(builder.makeUintConstant(spv::ScopeSubgroup));
+	impl.add(op);
+	return true;
+}
+
 bool emit_legacy_f16_to_f32_instruction(Converter::Impl &impl, const llvm::CallInst *instruction)
 {
 	auto &builder = impl.builder();
