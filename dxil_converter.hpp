@@ -295,6 +295,7 @@ enum class Option : uint32_t
 	SSBORobustnessSizeAlignment = 60,
 	SSBOExactSizeMetadata = 61,
 	ViewInstancingDynamicData = 62,
+	GSPatchRing = 63,
 	Count
 };
 
@@ -1008,6 +1009,18 @@ struct OptionCooperativeMatrixMaintenance1Support : OptionBase
 	bool get_coordinate = false;
 };
 
+struct OptionGSPatchRing : OptionBase
+{
+	OptionGSPatchRing()
+	    : OptionBase(Option::GSPatchRing)
+	{
+	}
+
+	uint32_t va_lo_spec_id = 1020;
+	uint32_t va_hi_spec_id = 1021;
+	uint32_t stride_dwords_spec_id = 1022;
+};
+
 struct DescriptorTableEntry
 {
 	ResourceClass type;
@@ -1166,6 +1179,8 @@ public:
 	void get_workgroup_dimensions(uint32_t &x, uint32_t &y, uint32_t &z) const;
 	// After compilation, query expected patch size.
 	uint32_t get_patch_vertex_count() const;
+	// After compilation, query InputPatch<N> control point count for GS (1..32, 0 otherwise).
+	uint32_t get_gs_input_patch_control_points() const;
 	uint32_t get_patch_location_offset() const;
 	// If any of these are non-zero, a CS may have to be compiled for a specific wave size.
 	void get_compute_wave_size_range(uint32_t &min, uint32_t &max, uint32_t &preferred) const;

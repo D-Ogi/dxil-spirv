@@ -111,7 +111,16 @@ static DXIL::InputPrimitive convert_input_primitive_type(ir::PrimitiveType type)
 	case ir::PrimitiveType::eTrianglesAdj:
 		return DXIL::InputPrimitive::TriangleWithAdjaceny;
 	default:
+	{
+		uint32_t raw = static_cast<uint32_t>(type);
+		uint32_t patch_base = static_cast<uint32_t>(ir::PrimitiveType::ePatch);
+		if (raw > patch_base && raw <= patch_base + 32)
+		{
+			return static_cast<DXIL::InputPrimitive>(
+			    static_cast<uint32_t>(DXIL::InputPrimitive::ControlPointPatch1) + (raw - patch_base - 1));
+		}
 		return DXIL::InputPrimitive::Undefined;
+	}
 	}
 }
 

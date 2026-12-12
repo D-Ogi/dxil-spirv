@@ -392,6 +392,7 @@ struct Converter::Impl
 	struct ExecutionModeMeta
 	{
 		unsigned stage_input_num_vertex = 0;
+		unsigned gs_input_patch_control_points = 0;
 		unsigned stage_output_num_vertex = 0;
 		unsigned stage_output_num_primitive = 0;
 		unsigned primitive_index_dimension = 0;
@@ -643,6 +644,29 @@ struct Converter::Impl
 	UnorderedMap<uint32_t, ClipCullMeta> output_clip_cull_meta;
 	void emit_builtin_decoration(spv::Id id, DXIL::Semantic semantic, spv::StorageClass storage);
 
+	struct GSPatchInputMeta
+	{
+		unsigned start_row = 0;
+		unsigned start_col = 0;
+		unsigned rows = 0;
+		unsigned cols = 0;
+		unsigned clip_cull_offset = 0;
+		DXIL::ComponentType component_type = DXIL::ComponentType::Invalid;
+		DXIL::Semantic semantic = DXIL::Semantic::User;
+	};
+
+	struct GSPatchRingMeta
+	{
+		spv::Id slot_var_id = 0;
+		spv::Id va_lo_spec_id = 0;
+		spv::Id va_hi_spec_id = 0;
+		spv::Id va_uvec2_spec_id = 0;
+		spv::Id stride_dwords_spec_id = 0;
+		spv::Id ring_ptr_type_id = 0;
+		spv::Id u32_ptr_type_id = 0;
+		UnorderedMap<uint32_t, GSPatchInputMeta> input_meta;
+	} gs_patch_ring;
+
 	struct NodeInputMeta
 	{
 		String node_id;
@@ -837,6 +861,13 @@ struct Converter::Impl
 		unsigned physical_address_descriptor_stride = 1;
 		unsigned physical_address_descriptor_offset = 0;
 		unsigned force_subgroup_size = 0;
+
+		struct
+		{
+			uint32_t va_lo_spec_id = 1020;
+			uint32_t va_hi_spec_id = 1021;
+			uint32_t stride_dwords_spec_id = 1022;
+		} gs_patch_ring;
 
 		struct
 		{

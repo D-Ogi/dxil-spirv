@@ -517,6 +517,7 @@ typedef enum dxil_spv_option
 	DXIL_SPV_OPTION_SSBO_ROBUSTNESS_SIZE_ALIGNMENT = 60,
 	DXIL_SPV_OPTION_SSBO_EXACT_SIZE_METADATA = 61,
 	DXIL_SPV_OPTION_VIEW_INSTANCING_DYNAMIC_DATA = 62,
+	DXIL_SPV_OPTION_GS_PATCH_RING = 63,
 	DXIL_SPV_OPTION_INT_MAX = 0x7fffffff
 } dxil_spv_option;
 
@@ -980,6 +981,14 @@ typedef struct dxil_spv_option_cooperative_matrix_maintenance1_support
 	dxil_spv_bool get_coordinate;
 } dxil_spv_option_cooperative_matrix_maintenance1_support;
 
+typedef struct dxil_spv_option_gs_patch_ring
+{
+	dxil_spv_option_base base;
+	unsigned va_lo_spec_id;
+	unsigned va_hi_spec_id;
+	unsigned stride_dwords_spec_id;
+} dxil_spv_option_gs_patch_ring;
+
 /* Gets the ABI version used to build this library. Used to detect API/ABI mismatches. */
 DXIL_SPV_PUBLIC_API void dxil_spv_get_version(unsigned *major, unsigned *minor, unsigned *patch);
 
@@ -1207,6 +1216,10 @@ DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_converter_get_compute_heuristic_min
 /* After compilation, queries num vertices for HS. */
 DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_converter_get_patch_vertex_count(
 	dxil_spv_converter converter, unsigned *patch_vertices);
+
+/* After compilation, queries InputPatch<N> control point count for GS (1..32, 0 otherwise). */
+DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_converter_get_gs_input_patch_control_points(
+	dxil_spv_converter converter, unsigned *control_points);
 
 DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_converter_get_patch_location_offset(
         dxil_spv_converter converter, unsigned *patch_location_offset);

@@ -110,6 +110,11 @@ uint32_t Converter::get_patch_vertex_count() const
 	return impl->execution_mode_meta.stage_input_num_vertex;
 }
 
+uint32_t Converter::get_gs_input_patch_control_points() const
+{
+	return impl->execution_mode_meta.gs_input_patch_control_points;
+}
+
 void Converter::get_compute_wave_size_range(uint32_t &min, uint32_t &max, uint32_t &preferred) const
 {
 	min = impl->execution_mode_meta.wave_size_min;
@@ -5922,6 +5927,52 @@ static void adjust_system_value(DXIL::Semantic &semantic, DXIL::InterpolationMod
 bool Converter::Impl::emit_stage_input_variables()
 {
 	auto *node = entry_point_meta;
+	auto &builder = spirv_module.get_builder();
+	bool is_gs_input_patch = execution_model == spv::ExecutionModelGeometry &&
+	                         execution_mode_meta.gs_input_patch_control_points != 0;
+
+	if (is_gs_input_patch)
+	{
+		spv::Id u32_type = builder.makeUintType(32);
+		spv::Id u32_arr2_type = builder.makeArrayType(u32_type, builder.makeUintConstant(2, false), 0);
+		gs_patch_ring.slot_var_id = create_variable(spv::StorageClassInput, u32_arr2_type, "gs_patch_slot");
+		builder.addDecoration(gs_patch_ring.slot_var_id, spv::DecorationLocation, 0);
+
+		gs_patch_ring.va_lo_spec_id = builder.makeUintConstant(0, true);
+		builder.addDecoration(gs_patch_ring.va_lo_spec_id, spv::DecorationSpecId,
+		                      int(options.gs_patch_ring.va_lo_spec_id));
+		builder.addName(gs_patch_ring.va_lo_spec_id, "GSPatchRingVALo");
+
+		gs_patch_ring.va_hi_spec_id = builder.makeUintConstant(0, true);
+		builder.addDecoration(gs_patch_ring.va_hi_spec_id, spv::DecorationSpecId,
+		                      int(options.gs_patch_ring.va_hi_spec_id));
+		builder.addName(gs_patch_ring.va_hi_spec_id, "GSPatchRingVAHi");
+
+		gs_patch_ring.stride_dwords_spec_id = builder.makeUintConstant(4, true);
+		builder.addDecoration(gs_patch_ring.stride_dwords_spec_id, spv::DecorationSpecId,
+		                      int(options.gs_patch_ring.stride_dwords_spec_id));
+		builder.addName(gs_patch_ring.stride_dwords_spec_id, "GSPatchRingStrideDwords");
+
+		spv::Id uvec2_type = builder.makeVectorType(u32_type, 2);
+		gs_patch_ring.va_uvec2_spec_id = builder.makeCompositeConstant(
+		    uvec2_type, { gs_patch_ring.va_lo_spec_id, gs_patch_ring.va_hi_spec_id }, true);
+
+		spv::Id u32_rta_type = builder.makeRuntimeArray(u32_type);
+		builder.addDecoration(u32_rta_type, spv::DecorationArrayStride, 4);
+
+		spv::Id ring_block_type = builder.makeStructType({ u32_rta_type }, "GSPatchRingData");
+		builder.addDecoration(ring_block_type, spv::DecorationBlock);
+		builder.addMemberDecoration(ring_block_type, 0, spv::DecorationOffset, 0);
+		if (execution_mode_meta.memory_model == spv::MemoryModelGLSL450)
+			builder.addMemberDecoration(ring_block_type, 0, spv::DecorationCoherent);
+		builder.addMemberDecoration(ring_block_type, 0, spv::DecorationNonWritable);
+
+		gs_patch_ring.ring_ptr_type_id =
+		    builder.makePointer(spv::StorageClassPhysicalStorageBuffer, ring_block_type);
+		gs_patch_ring.u32_ptr_type_id =
+		    builder.makePointer(spv::StorageClassPhysicalStorageBuffer, u32_type);
+	}
+
 	if (!node->getOperand(2))
 		return true;
 
@@ -5944,8 +5995,6 @@ bool Converter::Impl::emit_stage_input_variables()
 	}
 
 	auto *inputs_node = llvm::dyn_cast<llvm::MDNode>(inputs);
-
-	auto &builder = spirv_module.get_builder();
 
 	unsigned clip_distance_count = 0;
 	unsigned cull_distance_count = 0;
@@ -5976,6 +6025,29 @@ bool Converter::Impl::emit_stage_input_variables()
 
 		auto start_row = get_constant_metadata(input, 8);
 		auto start_col = get_constant_metadata(input, 9);
+
+		if (is_gs_input_patch &&
+		    system_value != DXIL::Semantic::PrimitiveID &&
+		    system_value != DXIL::Semantic::ShadingRate &&
+		    system_value != DXIL::Semantic::DomainLocation)
+		{
+			unsigned cc_offset = 0;
+			if (system_value == DXIL::Semantic::ClipDistance)
+			{
+				cc_offset = 4 + clip_distance_count;
+				clip_distance_count += rows * cols;
+			}
+			else if (system_value == DXIL::Semantic::CullDistance)
+			{
+				cc_offset = 12 + cull_distance_count;
+				cull_distance_count += rows * cols;
+			}
+			gs_patch_ring.input_meta[element_id] = {
+				start_row, start_col, rows, cols, cc_offset, actual_element_type, system_value
+			};
+			input_elements_meta[element_id] = { 0, actual_element_type, 0, system_value };
+			continue;
+		}
 
 		if (auto_patch_location)
 			patch_location_offset = std::max(patch_location_offset, start_row + rows);
@@ -6123,7 +6195,7 @@ bool Converter::Impl::emit_stage_input_variables()
 		}
 	}
 
-	if (clip_distance_count)
+	if (clip_distance_count && !is_gs_input_patch)
 	{
 		spv::Id type_id = get_type_id(DXIL::ComponentType::F32, clip_distance_count, 1, true);
 		if (stage_arrayed_inputs)
@@ -6137,7 +6209,7 @@ bool Converter::Impl::emit_stage_input_variables()
 		spirv_module.register_builtin_shader_input(variable_id, spv::BuiltInClipDistance);
 	}
 
-	if (cull_distance_count)
+	if (cull_distance_count && !is_gs_input_patch)
 	{
 		spv::Id type_id = get_type_id(DXIL::ComponentType::F32, cull_distance_count, 1, true);
 		if (stage_arrayed_inputs)
@@ -7567,6 +7639,13 @@ bool Converter::Impl::emit_execution_modes_geometry()
 			break;
 
 		default:
+			if (unsigned patch_cp = DXIL::input_primitive_patch_control_points(input_primitive))
+			{
+				execution_mode_meta.gs_input_patch_control_points = patch_cp;
+				builder.addExecutionMode(func, spv::ExecutionModeInputLines);
+				execution_mode_meta.stage_input_num_vertex = 2;
+				break;
+			}
 			LOGE("Unexpected input primitive (%u).\n", unsigned(input_primitive));
 			return false;
 		}
@@ -8054,6 +8133,18 @@ bool Converter::Impl::analyze_execution_modes_meta()
 	auto flags = get_shader_flags(meta);
 	execution_mode_meta.native_16bit_operations = (flags & DXIL::ShaderFlagNativeLowPrecision) != 0;
 	execution_mode_meta.all_resources_bound = (flags & DXIL::ShaderFlagAllResourcesBound) != 0;
+
+	if (execution_model == spv::ExecutionModelGeometry)
+	{
+		if (auto *gs_state_node = get_shader_property_tag(entry_point_meta, DXIL::ShaderPropertyTag::GSState))
+		{
+			auto *arguments = llvm::cast<llvm::MDNode>(*gs_state_node);
+			auto input_primitive = static_cast<DXIL::InputPrimitive>(get_constant_metadata(arguments, 0));
+			execution_mode_meta.gs_input_patch_control_points =
+			    DXIL::input_primitive_patch_control_points(input_primitive);
+		}
+	}
+
 	return true;
 }
 
@@ -9526,6 +9617,8 @@ ConvertedFunction Converter::Impl::convert_entry_point()
 	// Need to analyze some execution modes early which affect opcode analysis later.
 	if (!analyze_execution_modes_meta())
 		return result;
+	if (execution_mode_meta.gs_input_patch_control_points != 0)
+		need_bda = true;
 	if (!emit_resources_global_mapping())
 		return result;
 	if (!analyze_instructions(func, visit_order))
@@ -10360,6 +10453,15 @@ void Converter::Impl::set_option(const OptionBase &cap)
 	case Option::ViewInstancingDrawLoop:
 		options.multiview.draw_loop_base_spec_id = static_cast<const OptionViewInstancingDrawLoop &>(cap).base_spec_id;
 		break;
+
+	case Option::GSPatchRing:
+	{
+		auto &ring = static_cast<const OptionGSPatchRing &>(cap);
+		options.gs_patch_ring.va_lo_spec_id = ring.va_lo_spec_id;
+		options.gs_patch_ring.va_hi_spec_id = ring.va_hi_spec_id;
+		options.gs_patch_ring.stride_dwords_spec_id = ring.stride_dwords_spec_id;
+		break;
+	}
 
 	case Option::ViewInstancing:
 	{

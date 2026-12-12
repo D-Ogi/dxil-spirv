@@ -427,6 +427,7 @@ struct dxil_spv_converter_s
 	bool can_feed_rasterizer = true;
 	uint32_t workgroup_size[3] = {};
 	uint32_t patch_vertex_count = 0;
+	uint32_t gs_input_patch_control_points = 0;
     uint32_t patch_location_offset = UINT32_MAX;
 	uint32_t wave_size_min = 0;
 	uint32_t wave_size_max = 0;
@@ -915,6 +916,7 @@ dxil_spv_result dxil_spv_converter_run(dxil_spv_converter converter)
 	converter->heuristic_min_wave_size = dxil_converter.get_compute_heuristic_min_wave_size();
 	converter->heuristic_max_wave_size = dxil_converter.get_compute_heuristic_max_wave_size();
 	converter->patch_vertex_count = dxil_converter.get_patch_vertex_count();
+	converter->gs_input_patch_control_points = dxil_converter.get_gs_input_patch_control_points();
 	converter->patch_location_offset = dxil_converter.get_patch_location_offset();
 	for (int i = 0; i < int(ShaderFeature::Count); i++)
 		converter->shader_feature_used[i] = dxil_converter.shader_requires_feature(ShaderFeature(i));
@@ -1564,6 +1566,17 @@ dxil_spv_result dxil_spv_converter_add_option(dxil_spv_converter converter, cons
 		break;
 	}
 
+	case DXIL_SPV_OPTION_GS_PATCH_RING:
+	{
+		OptionGSPatchRing helper;
+		auto *ring = reinterpret_cast<const dxil_spv_option_gs_patch_ring *>(option);
+		helper.va_lo_spec_id = ring->va_lo_spec_id;
+		helper.va_hi_spec_id = ring->va_hi_spec_id;
+		helper.stride_dwords_spec_id = ring->stride_dwords_spec_id;
+		converter->options.emplace_back(duplicate(helper));
+		break;
+	}
+
 	case DXIL_SPV_OPTION_VIEW_INSTANCING:
 	{
 		OptionViewInstancing helper;
@@ -1839,6 +1852,13 @@ dxil_spv_result dxil_spv_converter_get_patch_vertex_count(
 		dxil_spv_converter converter, unsigned *patch_vertices)
 {
 	*patch_vertices = converter->patch_vertex_count;
+	return DXIL_SPV_SUCCESS;
+}
+
+dxil_spv_result dxil_spv_converter_get_gs_input_patch_control_points(
+		dxil_spv_converter converter, unsigned *control_points)
+{
+	*control_points = converter->gs_input_patch_control_points;
 	return DXIL_SPV_SUCCESS;
 }
 

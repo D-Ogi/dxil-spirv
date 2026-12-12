@@ -684,8 +684,51 @@ enum class InputPrimitive : uint8_t
 	Line = 2,
 	Triangle = 3,
 	LineWithAdjacency = 6,
-	TriangleWithAdjaceny = 7
+	TriangleWithAdjaceny = 7,
+	ControlPointPatch1 = 8,
+	ControlPointPatch2 = 9,
+	ControlPointPatch3 = 10,
+	ControlPointPatch4 = 11,
+	ControlPointPatch5 = 12,
+	ControlPointPatch6 = 13,
+	ControlPointPatch7 = 14,
+	ControlPointPatch8 = 15,
+	ControlPointPatch9 = 16,
+	ControlPointPatch10 = 17,
+	ControlPointPatch11 = 18,
+	ControlPointPatch12 = 19,
+	ControlPointPatch13 = 20,
+	ControlPointPatch14 = 21,
+	ControlPointPatch15 = 22,
+	ControlPointPatch16 = 23,
+	ControlPointPatch17 = 24,
+	ControlPointPatch18 = 25,
+	ControlPointPatch19 = 26,
+	ControlPointPatch20 = 27,
+	ControlPointPatch21 = 28,
+	ControlPointPatch22 = 29,
+	ControlPointPatch23 = 30,
+	ControlPointPatch24 = 31,
+	ControlPointPatch25 = 32,
+	ControlPointPatch26 = 33,
+	ControlPointPatch27 = 34,
+	ControlPointPatch28 = 35,
+	ControlPointPatch29 = 36,
+	ControlPointPatch30 = 37,
+	ControlPointPatch31 = 38,
+	ControlPointPatch32 = 39
 };
+
+static inline unsigned input_primitive_patch_control_points(InputPrimitive prim)
+{
+	unsigned raw = static_cast<unsigned>(prim);
+	if (raw >= static_cast<unsigned>(InputPrimitive::ControlPointPatch1) &&
+	    raw <= static_cast<unsigned>(InputPrimitive::ControlPointPatch32))
+	{
+		return raw - static_cast<unsigned>(InputPrimitive::ControlPointPatch1) + 1;
+	}
+	return 0;
+}
 
 enum class PrimitiveTopology : uint8_t
 {

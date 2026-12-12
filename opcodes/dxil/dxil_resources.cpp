@@ -186,12 +186,204 @@ static bool emit_amd_bary_coord_load(Converter::Impl &impl, const llvm::CallInst
 	return true;
 }
 
+static bool emit_load_gs_patch_ring_input(Converter::Impl &impl, const llvm::CallInst *instruction,
+                                          const Converter::Impl::GSPatchInputMeta &meta)
+{
+	auto &builder = impl.builder();
+	spv::Id u32_type = builder.makeUintType(32);
+
+	auto *slot_ptr = impl.allocate(spv::OpAccessChain, builder.makePointer(spv::StorageClassInput, u32_type));
+	slot_ptr->add_id(impl.gs_patch_ring.slot_var_id);
+	slot_ptr->add_id(builder.makeUintConstant(0));
+	impl.add(slot_ptr);
+
+	auto *slot_load = impl.allocate(spv::OpLoad, u32_type);
+	slot_load->add_id(slot_ptr->id);
+	impl.add(slot_load);
+
+	spv::Id cp_id;
+	auto *vertex_idx = instruction->getOperand(4);
+	if (llvm::isa<llvm::UndefValue>(vertex_idx))
+		cp_id = builder.makeUintConstant(0);
+	else
+		cp_id = impl.get_id_for_value(vertex_idx, 32);
+
+	auto *patch_base = impl.allocate(spv::OpIMul, u32_type);
+	patch_base->add_ids({ slot_load->id,
+	                      builder.makeUintConstant(impl.execution_mode_meta.gs_input_patch_control_points) });
+	impl.add(patch_base);
+
+	auto *vert_idx = impl.allocate(spv::OpIAdd, u32_type);
+	vert_idx->add_ids({ patch_base->id, cp_id });
+	impl.add(vert_idx);
+
+	auto *vert_dword_base = impl.allocate(spv::OpIMul, u32_type);
+	vert_dword_base->add_ids({ vert_idx->id, impl.gs_patch_ring.stride_dwords_spec_id });
+	impl.add(vert_dword_base);
+
+	/* Per-control-point ring layout:
+	 *   dwords  0..3  : BuiltIn Position (vec4)
+	 *   dwords  4..11 : BuiltIn ClipDistance[0..7]
+	 *   dwords 12..19 : BuiltIn CullDistance[0..7]
+	 *   dwords 20 + location * 4 + component : User varyings (locations 0..31) */
+	spv::Id reg_offset;
+	if (meta.semantic == DXIL::Semantic::Position)
+	{
+		auto *col_val = instruction->getOperand(3);
+		if (!llvm::isa<llvm::UndefValue>(col_val))
+			reg_offset = impl.get_id_for_value(col_val, 32);
+		else
+			reg_offset = builder.makeUintConstant(0);
+	}
+	else if (meta.semantic == DXIL::Semantic::ClipDistance ||
+	         meta.semantic == DXIL::Semantic::CullDistance)
+	{
+		reg_offset = builder.makeUintConstant(meta.clip_cull_offset);
+		if (meta.rows > 1)
+		{
+			auto *row_val = instruction->getOperand(2);
+			if (!llvm::isa<llvm::UndefValue>(row_val))
+			{
+				spv::Id row_off = impl.get_id_for_value(row_val, 32);
+				if (meta.cols > 1)
+				{
+					auto *mul_op = impl.allocate(spv::OpIMul, u32_type);
+					mul_op->add_ids({ row_off, builder.makeUintConstant(meta.cols) });
+					impl.add(mul_op);
+					row_off = mul_op->id;
+				}
+				auto *add_row = impl.allocate(spv::OpIAdd, u32_type);
+				add_row->add_ids({ reg_offset, row_off });
+				impl.add(add_row);
+				reg_offset = add_row->id;
+			}
+		}
+		if (meta.cols > 1)
+		{
+			auto *col_val = instruction->getOperand(3);
+			if (!llvm::isa<llvm::UndefValue>(col_val))
+			{
+				auto *add_col = impl.allocate(spv::OpIAdd, u32_type);
+				add_col->add_ids({ reg_offset, impl.get_id_for_value(col_val, 32) });
+				impl.add(add_col);
+				reg_offset = add_col->id;
+			}
+		}
+	}
+	else
+	{
+		spv::Id row_id = builder.makeUintConstant(meta.start_row);
+		if (meta.rows > 1)
+		{
+			auto *row_val = instruction->getOperand(2);
+			if (!llvm::isa<llvm::UndefValue>(row_val))
+			{
+				auto *add_row = impl.allocate(spv::OpIAdd, u32_type);
+				add_row->add_ids({ row_id, impl.get_id_for_value(row_val, 32) });
+				impl.add(add_row);
+				row_id = add_row->id;
+			}
+		}
+
+		spv::Id col_id = builder.makeUintConstant(meta.start_col);
+		if (meta.cols > 1)
+		{
+			auto *col_val = instruction->getOperand(3);
+			if (!llvm::isa<llvm::UndefValue>(col_val))
+			{
+				auto *add_col = impl.allocate(spv::OpIAdd, u32_type);
+				add_col->add_ids({ col_id, impl.get_id_for_value(col_val, 32) });
+				impl.add(add_col);
+				col_id = add_col->id;
+			}
+		}
+
+		auto *row_dwords = impl.allocate(spv::OpShiftLeftLogical, u32_type);
+		row_dwords->add_ids({ row_id, builder.makeUintConstant(2) });
+		impl.add(row_dwords);
+
+		auto *loc_offset = impl.allocate(spv::OpIAdd, u32_type);
+		loc_offset->add_ids({ row_dwords->id, col_id });
+		impl.add(loc_offset);
+
+		auto *add_base = impl.allocate(spv::OpIAdd, u32_type);
+		add_base->add_ids({ loc_offset->id, builder.makeUintConstant(20) });
+		impl.add(add_base);
+		reg_offset = add_base->id;
+	}
+
+	auto *dword_idx = impl.allocate(spv::OpIAdd, u32_type);
+	dword_idx->add_ids({ vert_dword_base->id, reg_offset });
+	impl.add(dword_idx);
+
+	auto *ring_ptr = impl.allocate(spv::OpBitcast, impl.gs_patch_ring.ring_ptr_type_id);
+	ring_ptr->add_id(impl.gs_patch_ring.va_uvec2_spec_id);
+	impl.add(ring_ptr);
+
+	auto *elem_ptr = impl.allocate(spv::OpAccessChain, impl.gs_patch_ring.u32_ptr_type_id);
+	elem_ptr->add_ids({ ring_ptr->id, builder.makeUintConstant(0), dword_idx->id });
+	impl.add(elem_ptr);
+
+	spv::Id load_type = impl.get_effective_input_output_type_id(meta.component_type);
+	Operation *load_op;
+	if (load_type == u32_type)
+		load_op = impl.allocate(spv::OpLoad, instruction, u32_type);
+	else
+		load_op = impl.allocate(spv::OpLoad, u32_type);
+	load_op->add_id(elem_ptr->id);
+	load_op->add_literal(spv::MemoryAccessAlignedMask);
+	load_op->add_literal(4);
+	add_vkmm_access_qualifiers(impl, load_op, { true, true });
+	impl.add(load_op);
+
+	if (load_type != u32_type)
+	{
+		unsigned bit_width = builder.getScalarTypeWidth(load_type);
+		spv::Id src_id = load_op->id;
+		if (bit_width == 16)
+		{
+			spv::Id u16_type = builder.makeUintType(16);
+			if (load_type == u16_type)
+			{
+				auto *conv = impl.allocate(spv::OpUConvert, instruction, u16_type);
+				conv->add_id(src_id);
+				impl.add(conv);
+			}
+			else
+			{
+				auto *conv = impl.allocate(spv::OpUConvert, u16_type);
+				conv->add_id(src_id);
+				impl.add(conv);
+				auto *cast = impl.allocate(spv::OpBitcast, instruction, load_type);
+				cast->add_id(conv->id);
+				impl.add(cast);
+			}
+		}
+		else
+		{
+			auto *cast = impl.allocate(spv::OpBitcast, instruction, load_type);
+			cast->add_id(src_id);
+			impl.add(cast);
+		}
+	}
+
+	impl.fixup_load_type_io(meta.component_type, 1, instruction);
+	return true;
+}
+
 bool emit_load_input_instruction(Converter::Impl &impl, const llvm::CallInst *instruction, bool spirv_semantics)
 {
 	auto &builder = impl.builder();
 	uint32_t input_element_index;
 	if (!get_constant_operand(instruction, 1, &input_element_index))
 		return false;
+
+	if (impl.execution_mode_meta.gs_input_patch_control_points != 0)
+	{
+		auto patch_itr = impl.gs_patch_ring.input_meta.find(input_element_index);
+		if (patch_itr != impl.gs_patch_ring.input_meta.end())
+			return emit_load_gs_patch_ring_input(impl, instruction, patch_itr->second);
+	}
 
 	// Need special handling for clip distance.
 	auto *clip_cull_meta = input_clip_cull_distance_meta(impl, input_element_index);
