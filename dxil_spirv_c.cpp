@@ -64,6 +64,12 @@ struct dxil_spv_parsed_blob_s
 		Vector<NodeOutputData> node_outputs;
 	};
 	Vector<EntryPoint> entry_points;
+	struct DefinedFunction
+	{
+		String mangled;
+		String demangled;
+	};
+	Vector<DefinedFunction> defined_functions;
 };
 
 struct Remapper : ResourceRemappingInterface
@@ -408,6 +414,7 @@ struct dxil_spv_converter_s
 	Remapper remapper;
 
 	Vector<LocalRootParameter> local_root_parameters;
+	Vector<ExternalFunction> external_functions;
 
 	Vector<std::unique_ptr<OptionBase>> options;
 
@@ -479,6 +486,11 @@ dxil_spv_result dxil_spv_parse_dxil_blob(const void *data, size_t size, dxil_spv
 		});
 	}
 
+	auto func_names = Converter::get_defined_functions(parsed->bc);
+	parsed->defined_functions.reserve(func_names.size());
+	for (auto &name : func_names)
+		parsed->defined_functions.push_back({ name, demangle_entry_point(name) });
+
 	*blob = parsed;
 	return DXIL_SPV_SUCCESS;
 }
@@ -535,6 +547,11 @@ dxil_spv_result dxil_spv_parse_dxil(const void *data, size_t size, dxil_spv_pars
 			Converter::get_node_outputs(parsed->bc, name.c_str())
 		});
 	}
+
+	auto func_names = Converter::get_defined_functions(parsed->bc);
+	parsed->defined_functions.reserve(func_names.size());
+	for (auto &name : func_names)
+		parsed->defined_functions.push_back({ name, demangle_entry_point(name) });
 
 	*blob = parsed;
 	return DXIL_SPV_SUCCESS;
@@ -617,6 +634,42 @@ dxil_spv_bool dxil_spv_parsed_blob_has_function(dxil_spv_parsed_blob blob, const
 		return DXIL_SPV_FALSE;
 
 	return Converter::has_function(blob->bc, entry) ? DXIL_SPV_TRUE : DXIL_SPV_FALSE;
+}
+
+dxil_spv_result dxil_spv_parsed_blob_get_num_functions(dxil_spv_parsed_blob blob, unsigned *count)
+{
+	if (!blob || !count)
+		return DXIL_SPV_ERROR_INVALID_ARGUMENT;
+	*count = unsigned(blob->defined_functions.size());
+	return DXIL_SPV_SUCCESS;
+}
+
+dxil_spv_result dxil_spv_parsed_blob_get_function_name(dxil_spv_parsed_blob blob,
+                                                       unsigned index,
+                                                       const char **mangled_name)
+{
+	if (!blob || !mangled_name || index >= blob->defined_functions.size())
+		return DXIL_SPV_ERROR_INVALID_ARGUMENT;
+	*mangled_name = blob->defined_functions[index].mangled.c_str();
+	return DXIL_SPV_SUCCESS;
+}
+
+dxil_spv_result dxil_spv_parsed_blob_get_function_demangled_name(dxil_spv_parsed_blob blob,
+                                                                 unsigned index,
+                                                                 const char **demangled_name)
+{
+	if (!blob || !demangled_name || index >= blob->defined_functions.size())
+		return DXIL_SPV_ERROR_INVALID_ARGUMENT;
+	*demangled_name = blob->defined_functions[index].demangled.c_str();
+	return DXIL_SPV_SUCCESS;
+}
+
+dxil_spv_bool dxil_spv_parsed_blob_entry_has_external_calls(dxil_spv_parsed_blob blob, const char *entry)
+{
+	if (!blob)
+		return DXIL_SPV_FALSE;
+
+	return Converter::entry_has_external_calls(blob->bc, entry) ? DXIL_SPV_TRUE : DXIL_SPV_FALSE;
 }
 
 dxil_spv_result dxil_spv_parsed_blob_get_num_entry_points(dxil_spv_parsed_blob blob, unsigned *count)
@@ -801,6 +854,27 @@ void dxil_spv_converter_set_entry_point(dxil_spv_converter converter, const char
 		converter->entry_point.clear();
 }
 
+dxil_spv_result dxil_spv_converter_add_external_function(dxil_spv_converter converter,
+                                                         const dxil_spv_external_function *external_function)
+{
+	if (!converter || !external_function || !external_function->blob ||
+	    !external_function->defined_name || !external_function->defined_name[0])
+	{
+		return DXIL_SPV_ERROR_INVALID_ARGUMENT;
+	}
+
+	ExternalFunction func = {};
+	func.bitcode_parser = &external_function->blob->bc;
+	func.defined_name = external_function->defined_name;
+	if (external_function->exported_mangled_name)
+		func.exported_mangled_name = external_function->exported_mangled_name;
+	if (external_function->exported_plain_name)
+		func.exported_plain_name = external_function->exported_plain_name;
+
+	converter->external_functions.push_back(std::move(func));
+	return DXIL_SPV_SUCCESS;
+}
+
 dxil_spv_result dxil_spv_converter_run(dxil_spv_converter converter)
 {
 	SPIRVModule module;
@@ -846,6 +920,9 @@ dxil_spv_result dxil_spv_converter_run(dxil_spv_converter converter)
 			break;
 		}
 	}
+
+	for (auto &ext_func : converter->external_functions)
+		dxil_converter.add_external_function(ext_func);
 
 	auto entry_point = dxil_converter.convert_entry_point();
 

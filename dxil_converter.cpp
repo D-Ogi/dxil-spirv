@@ -945,15 +945,16 @@ void Converter::Impl::register_resource_meta_reference(const llvm::MDOperand &op
 	}
 }
 
-bool Converter::Impl::emit_resources_global_mapping(DXIL::ResourceType type, const llvm::MDNode *node)
+bool Converter::Impl::emit_resources_global_mapping(DXIL::ResourceType type, const llvm::MDNode *node,
+                                                    unsigned index_offset)
 {
 	unsigned num_resources = node->getNumOperands();
 	for (unsigned i = 0; i < num_resources; i++)
 	{
 		auto *resource = llvm::cast<llvm::MDNode>(node->getOperand(i));
-		unsigned index = get_constant_metadata(resource, 0);
+		unsigned index = index_offset + get_constant_metadata(resource, 0);
 
-		if (type == DXIL::ResourceType::UAV)
+		if (type == DXIL::ResourceType::UAV && index_offset == 0)
 		{
 			unsigned bind_space = get_constant_metadata(resource, 3);
 			unsigned bind_register = get_constant_metadata(resource, 4);
@@ -974,6 +975,71 @@ bool Converter::Impl::emit_resources_global_mapping(DXIL::ResourceType type, con
 		register_resource_meta_reference(resource->getOperand(1), type, index);
 	}
 	return true;
+}
+
+bool Converter::Impl::register_module_resource_table(const llvm::Module *mod)
+{
+	if (!mod)
+		return true;
+
+	if (module_to_resource_table.count(mod) != 0)
+		return true;
+
+	ModuleResourceTable table = {};
+	table.module = mod;
+
+	for (unsigned r = 0; r < 4; r++)
+		table.index_offset[r] = unsigned(unified_resource_md[r].size());
+
+	auto *resource_meta = mod->getNamedMetadata("dx.resources");
+	if (resource_meta && resource_meta->getNumOperands() > 0 && resource_meta->getOperand(0))
+	{
+		auto *metas = resource_meta->getOperand(0);
+		for (unsigned r = 0; r < 4; r++)
+		{
+			if (!metas->getOperand(r))
+				continue;
+
+			auto *entries = llvm::dyn_cast<llvm::MDNode>(metas->getOperand(r));
+			if (!entries)
+				continue;
+
+			table.type_metas[r] = entries;
+
+			unsigned num_entries = entries->getNumOperands();
+			for (unsigned i = 0; i < num_entries; i++)
+			{
+				auto *entry = llvm::cast<llvm::MDNode>(entries->getOperand(i));
+				unsigned unified_index = table.index_offset[r] + get_constant_metadata(entry, 0);
+				if (unified_resource_md[r].size() <= unified_index)
+					unified_resource_md[r].resize(unified_index + 1, nullptr);
+				unified_resource_md[r][unified_index] = entry;
+			}
+
+			if (!emit_resources_global_mapping(static_cast<DXIL::ResourceType>(r), entries, table.index_offset[r]))
+				return false;
+		}
+	}
+
+	size_t table_index = resource_tables.size();
+	resource_tables.push_back(table);
+	module_to_resource_table[mod] = table_index;
+	return true;
+}
+
+unsigned Converter::Impl::map_local_resource_index(DXIL::ResourceType type, unsigned local_index) const
+{
+	const auto &mod = get_current_module();
+	auto itr = module_to_resource_table.find(&mod);
+	if (itr == module_to_resource_table.end())
+		return local_index;
+	return resource_tables[itr->second].index_offset[uint32_t(type)] + local_index;
+}
+
+void Converter::Impl::mark_external_resource_active(DXIL::ResourceType type, unsigned unified_index)
+{
+	if (&get_current_module() != &bitcode_parser.get_module())
+		active_external_resources[uint32_t(type)].insert(unified_index);
 }
 
 spv::Id Converter::Impl::get_physical_pointer_block_type(spv::Id base_type_id, const PhysicalPointerMeta &meta)
@@ -1289,7 +1355,8 @@ void Converter::Impl::emit_root_parameter_index_from_push_index(const char *tag,
 	b.addExternal(std::move(inst));
 }
 
-bool Converter::Impl::emit_srvs(const llvm::MDNode *srvs, const llvm::MDNode *refl)
+bool Converter::Impl::emit_srvs(const llvm::MDNode *srvs, const llvm::MDNode *refl,
+                                unsigned index_offset, bool external_module)
 {
 	auto &builder = spirv_module.get_builder();
 	unsigned num_srvs = srvs->getNumOperands();
@@ -1297,12 +1364,20 @@ bool Converter::Impl::emit_srvs(const llvm::MDNode *srvs, const llvm::MDNode *re
 	for (unsigned i = 0; i < num_srvs; i++)
 	{
 		auto *srv = llvm::cast<llvm::MDNode>(srvs->getOperand(i));
+		unsigned index = index_offset + get_constant_metadata(srv, 0);
 
 		auto var_meta = get_resource_variable_meta(srv);
-		if (!var_meta.is_active)
+		if (external_module)
+		{
+			if ((!var_meta.is_lib_variable || !var_meta.is_active) &&
+			    active_external_resources[uint32_t(DXIL::ResourceType::SRV)].count(index) == 0)
+				continue;
+		}
+		else if (!var_meta.is_active)
+		{
 			continue;
+		}
 
-		unsigned index = get_constant_metadata(srv, 0);
 		auto name = get_resource_name_metadata(srv, refl);
 		unsigned bind_space = get_constant_metadata(srv, 3);
 		unsigned bind_register = get_constant_metadata(srv, 4);
@@ -1858,7 +1933,8 @@ bool Converter::Impl::get_uav_image_format(DXIL::ResourceKind resource_kind,
 	return true;
 }
 
-bool Converter::Impl::emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *refl)
+bool Converter::Impl::emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *refl,
+                                unsigned index_offset, bool external_module)
 {
 	auto &builder = spirv_module.get_builder();
 	unsigned num_uavs = uavs->getNumOperands();
@@ -1866,12 +1942,20 @@ bool Converter::Impl::emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *re
 	for (unsigned i = 0; i < num_uavs; i++)
 	{
 		auto *uav = llvm::cast<llvm::MDNode>(uavs->getOperand(i));
+		unsigned index = index_offset + get_constant_metadata(uav, 0);
 
 		auto var_meta = get_resource_variable_meta(uav);
-		if (!var_meta.is_active)
+		if (external_module)
+		{
+			if ((!var_meta.is_lib_variable || !var_meta.is_active) &&
+			    active_external_resources[uint32_t(DXIL::ResourceType::UAV)].count(index) == 0)
+				continue;
+		}
+		else if (!var_meta.is_active)
+		{
 			continue;
+		}
 
-		unsigned index = get_constant_metadata(uav, 0);
 		auto name = get_resource_name_metadata(uav, refl);
 		unsigned bind_space = get_constant_metadata(uav, 3);
 		unsigned bind_register = get_constant_metadata(uav, 4);
@@ -2514,7 +2598,8 @@ bool Converter::Impl::emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *re
 	return true;
 }
 
-bool Converter::Impl::emit_cbvs(const llvm::MDNode *cbvs, const llvm::MDNode *refl)
+bool Converter::Impl::emit_cbvs(const llvm::MDNode *cbvs, const llvm::MDNode *refl,
+                                unsigned index_offset, bool external_module)
 {
 	auto &builder = spirv_module.get_builder();
 	unsigned num_cbvs = cbvs->getNumOperands();
@@ -2522,11 +2607,20 @@ bool Converter::Impl::emit_cbvs(const llvm::MDNode *cbvs, const llvm::MDNode *re
 	for (unsigned i = 0; i < num_cbvs; i++)
 	{
 		auto *cbv = llvm::cast<llvm::MDNode>(cbvs->getOperand(i));
-		auto var_meta = get_resource_variable_meta(cbv);
-		if (!var_meta.is_active)
-			continue;
+		unsigned index = index_offset + get_constant_metadata(cbv, 0);
 
-		unsigned index = get_constant_metadata(cbv, 0);
+		auto var_meta = get_resource_variable_meta(cbv);
+		if (external_module)
+		{
+			if ((!var_meta.is_lib_variable || !var_meta.is_active) &&
+			    active_external_resources[uint32_t(DXIL::ResourceType::CBV)].count(index) == 0)
+				continue;
+		}
+		else if (!var_meta.is_active)
+		{
+			continue;
+		}
+
 		auto name = get_resource_name_metadata(cbv, refl);
 		unsigned bind_space = get_constant_metadata(cbv, 3);
 		unsigned bind_register = get_constant_metadata(cbv, 4);
@@ -2788,7 +2882,8 @@ bool Converter::Impl::emit_cbvs(const llvm::MDNode *cbvs, const llvm::MDNode *re
 	return true;
 }
 
-bool Converter::Impl::emit_samplers(const llvm::MDNode *samplers, const llvm::MDNode *refl)
+bool Converter::Impl::emit_samplers(const llvm::MDNode *samplers, const llvm::MDNode *refl,
+                                    unsigned index_offset, bool external_module)
 {
 	auto &builder = spirv_module.get_builder();
 	unsigned num_samplers = samplers->getNumOperands();
@@ -2796,12 +2891,20 @@ bool Converter::Impl::emit_samplers(const llvm::MDNode *samplers, const llvm::MD
 	for (unsigned i = 0; i < num_samplers; i++)
 	{
 		auto *sampler = llvm::cast<llvm::MDNode>(samplers->getOperand(i));
+		unsigned index = index_offset + get_constant_metadata(sampler, 0);
 
 		auto var_meta = get_resource_variable_meta(sampler);
-		if (!var_meta.is_active)
+		if (external_module)
+		{
+			if ((!var_meta.is_lib_variable || !var_meta.is_active) &&
+			    active_external_resources[uint32_t(DXIL::ResourceType::Sampler)].count(index) == 0)
+				continue;
+		}
+		else if (!var_meta.is_active)
+		{
 			continue;
+		}
 
-		unsigned index = get_constant_metadata(sampler, 0);
 		auto name = get_resource_name_metadata(sampler, refl);
 		unsigned bind_space = get_constant_metadata(sampler, 3);
 		unsigned bind_register = get_constant_metadata(sampler, 4);
@@ -3037,57 +3140,60 @@ bool Converter::Impl::require_arrayed_root_constants() const
 	if (!resource_mapping_iface)
 		return false;
 
-	auto &module = bitcode_parser.get_module();
-	auto *resource_meta = module.getNamedMetadata("dx.resources");
-	if (!resource_meta)
-		return false;
-
-	auto *metas = resource_meta->getOperand(0);
-	if (!metas->getOperand(2))
-		return false;
-
-	auto *cbvs = llvm::dyn_cast<llvm::MDNode>(metas->getOperand(2));
-	if (!cbvs)
-		return false;
-
-	unsigned num_cbvs = cbvs->getNumOperands();
-	for (unsigned i = 0; i < num_cbvs; i++)
+	for (size_t table_idx = 0; table_idx < resource_tables.size(); table_idx++)
 	{
-		auto *cbv = llvm::cast<llvm::MDNode>(cbvs->getOperand(i));
-		auto var_meta = get_resource_variable_meta(cbv);
-		if (!var_meta.is_active)
+		const auto &table = resource_tables[table_idx];
+		const llvm::MDNode *cbvs = table.type_metas[uint32_t(DXIL::ResourceType::CBV)];
+		if (!cbvs)
 			continue;
 
-		unsigned index = get_constant_metadata(cbv, 0);
+		bool external_module = table_idx != 0;
+		unsigned num_cbvs = cbvs->getNumOperands();
+		for (unsigned i = 0; i < num_cbvs; i++)
+		{
+			auto *cbv = llvm::cast<llvm::MDNode>(cbvs->getOperand(i));
+			unsigned index = table.index_offset[uint32_t(DXIL::ResourceType::CBV)] + get_constant_metadata(cbv, 0);
+			auto var_meta = get_resource_variable_meta(cbv);
+			if (external_module)
+			{
+				if ((!var_meta.is_lib_variable || !var_meta.is_active) &&
+				    active_external_resources[uint32_t(DXIL::ResourceType::CBV)].count(index) == 0)
+					continue;
+			}
+			else if (!var_meta.is_active)
+			{
+				continue;
+			}
 
-		auto itr = cbv_access_tracking.find(index);
-		if (itr == cbv_access_tracking.end())
-			continue;
+			auto itr = cbv_access_tracking.find(index);
+			if (itr == cbv_access_tracking.end())
+				continue;
 
-		unsigned bind_space = get_constant_metadata(cbv, 3);
-		unsigned bind_register = get_constant_metadata(cbv, 4);
+			unsigned bind_space = get_constant_metadata(cbv, 3);
+			unsigned bind_register = get_constant_metadata(cbv, 4);
 
-		DescriptorTableEntry local_table_entry = {};
-		int local_root_signature_entry = get_local_root_signature_entry(
-		    ResourceClass::CBV, bind_space, bind_register, local_table_entry);
-		if (local_root_signature_entry >= 0)
-			continue;
+			DescriptorTableEntry local_table_entry = {};
+			int local_root_signature_entry = get_local_root_signature_entry(
+			    ResourceClass::CBV, bind_space, bind_register, local_table_entry);
+			if (local_root_signature_entry >= 0)
+				continue;
 
-		D3DBinding d3d_binding = { get_remapping_stage(execution_model),
-			                       DXIL::ResourceKind::CBuffer,
-			                       index,
-			                       bind_space,
-			                       bind_register,
-			                       UINT32_MAX, 0 };
-		VulkanCBVBinding vulkan_binding = {};
-		vulkan_binding.buffer = { bind_space, bind_register };
-		if (!resource_mapping_iface->remap_cbv(d3d_binding, vulkan_binding))
-			continue;
-		if (!vulkan_binding.push_constant)
-			continue;
+			D3DBinding d3d_binding = { get_remapping_stage(execution_model),
+				                       DXIL::ResourceKind::CBuffer,
+				                       index,
+				                       bind_space,
+				                       bind_register,
+				                       UINT32_MAX, 0 };
+			VulkanCBVBinding vulkan_binding = {};
+			vulkan_binding.buffer = { bind_space, bind_register };
+			if (!resource_mapping_iface->remap_cbv(d3d_binding, vulkan_binding))
+				continue;
+			if (!vulkan_binding.push_constant)
+				continue;
 
-		if (itr->second.dynamically_indexed_cbv)
-			return true;
+			if (itr->second.dynamically_indexed_cbv)
+				return true;
+		}
 	}
 
 	return false;
@@ -3299,27 +3405,7 @@ int Converter::Impl::get_local_root_signature_entry(ResourceClass resource_class
 
 bool Converter::Impl::emit_resources_global_mapping()
 {
-	auto &module = bitcode_parser.get_module();
-	auto *resource_meta = module.getNamedMetadata("dx.resources");
-	if (!resource_meta)
-		return true;
-
-	auto *metas = resource_meta->getOperand(0);
-
-	if (metas->getOperand(0))
-		if (!emit_resources_global_mapping(DXIL::ResourceType::SRV, llvm::dyn_cast<llvm::MDNode>(metas->getOperand(0))))
-			return false;
-	if (metas->getOperand(1))
-		if (!emit_resources_global_mapping(DXIL::ResourceType::UAV, llvm::dyn_cast<llvm::MDNode>(metas->getOperand(1))))
-			return false;
-	if (metas->getOperand(2))
-		if (!emit_resources_global_mapping(DXIL::ResourceType::CBV, llvm::dyn_cast<llvm::MDNode>(metas->getOperand(2))))
-			return false;
-	if (metas->getOperand(3))
-		if (!emit_resources_global_mapping(DXIL::ResourceType::Sampler, llvm::dyn_cast<llvm::MDNode>(metas->getOperand(3))))
-			return false;
-
-	return true;
+	return register_module_resource_table(&bitcode_parser.get_module());
 }
 
 void Converter::Impl::get_shader_model(const llvm::Module &module, String *model, uint32_t *major, uint32_t *minor)
@@ -3350,34 +3436,20 @@ void Converter::Impl::get_shader_model(const llvm::Module &module, String *model
 Converter::Impl::RawBufferMeta
 Converter::Impl::get_raw_buffer_meta(DXIL::ResourceType resource_type, unsigned meta_index)
 {
-	auto &module = bitcode_parser.get_module();
-	auto *resource_meta = module.getNamedMetadata("dx.resources");
-	if (!resource_meta)
-		return { DXIL::ResourceKind::Invalid, 0 };
-
-	auto *metas = resource_meta->getOperand(0);
-	auto &resource_list = metas->getOperand(uint32_t(resource_type));
-	if (!resource_list)
-		return { DXIL::ResourceKind::Invalid, 0 };
-
-	auto *entries = llvm::cast<llvm::MDNode>(resource_list);
-	unsigned num_entries = entries->getNumOperands();
-	for (unsigned i = 0; i < num_entries; i++)
+	const auto &entries = unified_resource_md[uint32_t(resource_type)];
+	if (meta_index < entries.size() && entries[meta_index])
 	{
-		auto *entry = llvm::cast<llvm::MDNode>(entries->getOperand(i));
-		if (get_constant_metadata(entry, 0) == meta_index)
-		{
-			RawBufferMeta meta = {};
-			meta.kind = DXIL::normalize_resource_kind(DXIL::ResourceKind(get_constant_metadata(entry, 6)));
+		auto *entry = entries[meta_index];
+		RawBufferMeta meta = {};
+		meta.kind = DXIL::normalize_resource_kind(DXIL::ResourceKind(get_constant_metadata(entry, 6)));
 
-			unsigned tag_index = resource_type == DXIL::ResourceType::SRV ? 8 : 10;
+		unsigned tag_index = resource_type == DXIL::ResourceType::SRV ? 8 : 10;
 
-			llvm::MDNode *tags = nullptr;
-			if (entry->getNumOperands() > tag_index && entry->getOperand(tag_index))
-				tags = llvm::dyn_cast<llvm::MDNode>(entry->getOperand(tag_index));
-			get_resource_tag(tags, DXIL::StructuredBufferElementStrideTag, meta.stride);
-			return meta;
-		}
+		llvm::MDNode *tags = nullptr;
+		if (entry->getNumOperands() > tag_index && entry->getOperand(tag_index))
+			tags = llvm::dyn_cast<llvm::MDNode>(entry->getOperand(tag_index));
+		get_resource_tag(tags, DXIL::StructuredBufferElementStrideTag, meta.stride);
+		return meta;
 	}
 
 	return { DXIL::ResourceKind::Invalid, 0 };
@@ -3386,22 +3458,21 @@ Converter::Impl::get_raw_buffer_meta(DXIL::ResourceType resource_type, unsigned 
 uint32_t Converter::Impl::find_binding_meta_index(uint32_t binding_range_lo, uint32_t binding_range_hi,
                                                   uint32_t binding_space, DXIL::ResourceType resource_type)
 {
-	auto &module = bitcode_parser.get_module();
-	auto *resource_meta = module.getNamedMetadata("dx.resources");
-	if (!resource_meta)
+	const auto &module = get_current_module();
+	auto table_itr = module_to_resource_table.find(&module);
+	if (table_itr == module_to_resource_table.end())
 		return UINT32_MAX;
 
-	auto *metas = resource_meta->getOperand(0);
-	auto &resource_list = metas->getOperand(uint32_t(resource_type));
-	if (!resource_list)
+	const auto &table = resource_tables[table_itr->second];
+	const llvm::MDNode *entries = table.type_metas[uint32_t(resource_type)];
+	if (!entries)
 		return UINT32_MAX;
 
-	auto *entries = llvm::cast<llvm::MDNode>(resource_list);
 	unsigned num_entries = entries->getNumOperands();
 	for (unsigned i = 0; i < num_entries; i++)
 	{
 		auto *entry = llvm::cast<llvm::MDNode>(entries->getOperand(i));
-		uint32_t index = get_constant_metadata(entry, 0);
+		uint32_t index = table.index_offset[uint32_t(resource_type)] + get_constant_metadata(entry, 0);
 		uint32_t bind_space = get_constant_metadata(entry, 3);
 		uint32_t bind_register = get_constant_metadata(entry, 4);
 		uint32_t range_size = get_constant_metadata(entry, 5);
@@ -3870,13 +3941,6 @@ bool Converter::Impl::emit_resources()
 		emit_descriptor_heap_introspection_buffer();
 	}
 
-	auto &module = bitcode_parser.get_module();
-	auto *resource_meta = module.getNamedMetadata("dx.resources");
-	if (!resource_meta)
-		return true;
-
-	auto *metas = resource_meta->getOperand(0);
-
 	llvm::MDNode *reflection_metas = nullptr;
 	if (bitcode_reflection_parser)
 	{
@@ -3887,30 +3951,35 @@ bool Converter::Impl::emit_resources()
 	}
 
 	const llvm::MDNode *reflection_type_metas[4] = {};
-	const llvm::MDNode *type_metas[4] = {};
-
-	for (unsigned i = 0; i < 4; i++)
+	if (reflection_metas)
 	{
-		if (metas->getOperand(i))
-		{
-			type_metas[i] = llvm::dyn_cast<llvm::MDNode>(metas->getOperand(i));
-			if (reflection_metas)
+		for (unsigned i = 0; i < 4; i++)
+			if (reflection_metas->getOperand(i))
 				reflection_type_metas[i] = llvm::dyn_cast<llvm::MDNode>(reflection_metas->getOperand(i));
-		}
 	}
 
-	if (type_metas[0])
-		if (!emit_srvs(type_metas[0], reflection_type_metas[0]))
-			return false;
-	if (type_metas[1])
-		if (!emit_uavs(type_metas[1], reflection_type_metas[1]))
-			return false;
-	if (type_metas[2])
-		if (!emit_cbvs(type_metas[2], reflection_type_metas[2]))
-			return false;
-	if (type_metas[3])
-		if (!emit_samplers(type_metas[3], reflection_type_metas[3]))
-			return false;
+	for (size_t table_idx = 0; table_idx < resource_tables.size(); table_idx++)
+	{
+		const auto &table = resource_tables[table_idx];
+		bool external_module = table_idx != 0;
+
+		if (table.type_metas[0])
+			if (!emit_srvs(table.type_metas[0], external_module ? nullptr : reflection_type_metas[0],
+			               table.index_offset[0], external_module))
+				return false;
+		if (table.type_metas[1])
+			if (!emit_uavs(table.type_metas[1], external_module ? nullptr : reflection_type_metas[1],
+			               table.index_offset[1], external_module))
+				return false;
+		if (table.type_metas[2])
+			if (!emit_cbvs(table.type_metas[2], external_module ? nullptr : reflection_type_metas[2],
+			               table.index_offset[2], external_module))
+				return false;
+		if (table.type_metas[3])
+			if (!emit_samplers(table.type_metas[3], external_module ? nullptr : reflection_type_metas[3],
+			                   table.index_offset[3], external_module))
+				return false;
+	}
 
 	for (auto &alloc : alloca_tracking)
 	{
@@ -4303,6 +4372,85 @@ bool Converter::entry_point_matches(const String &mangled, const char *user)
 		return mangled_entry_points_equal(mangled.c_str(), user);
 	else
 		return demangle_entry_point(mangled) == user;
+}
+
+Vector<String> Converter::get_defined_functions(const LLVMBCParser &parser)
+{
+	Vector<String> result;
+	auto &module = parser.get_module();
+#ifdef HAVE_LLVMBC
+	for (const llvm::Function *func : module)
+	{
+		if (!func || func->empty())
+			continue;
+		const String &name = func->getName();
+		if (strncmp(name.c_str(), "dx.op.", 6) == 0 || strncmp(name.c_str(), "llvm.", 5) == 0)
+			continue;
+		result.push_back(name);
+	}
+#else
+	for (const llvm::Function &func : module)
+	{
+		if (func.empty())
+			continue;
+		String name(func.getName().str().c_str());
+		if (strncmp(name.c_str(), "dx.op.", 6) == 0 || strncmp(name.c_str(), "llvm.", 5) == 0)
+			continue;
+		result.push_back(std::move(name));
+	}
+#endif
+	return result;
+}
+
+static llvm::Function *get_entry_point_function(llvm::MDNode *node);
+
+bool Converter::entry_has_external_calls(const LLVMBCParser &parser, const char *entry)
+{
+	auto &module = parser.get_module();
+	auto *ep_meta = get_entry_point_meta(module, entry);
+	if (!ep_meta)
+		return false;
+
+	auto *entry_func = get_entry_point_function(ep_meta);
+	if (!entry_func || entry_func->empty())
+		return false;
+
+	UnorderedSet<const llvm::Function *> visited;
+	Vector<const llvm::Function *> stack;
+	visited.insert(entry_func);
+	stack.push_back(entry_func);
+
+	while (!stack.empty())
+	{
+		const llvm::Function *cur = stack.back();
+		stack.pop_back();
+
+		for (auto &bb : *cur)
+		{
+			for (auto &inst : bb)
+			{
+				const auto *call_inst = llvm::dyn_cast<llvm::CallInst>(&inst);
+				if (!call_inst)
+					continue;
+
+				const llvm::Function *callee = call_inst->getCalledFunction();
+				if (!callee)
+					continue;
+
+				const char *name = callee->getName().data();
+				if (strncmp(name, "dx.op.", 6) == 0 || strncmp(name, "llvm.", 5) == 0)
+					continue;
+
+				if (callee->empty())
+					return true;
+
+				if (visited.insert(callee).second)
+					stack.push_back(callee);
+			}
+		}
+	}
+
+	return false;
 }
 
 bool Converter::has_function(const LLVMBCParser &parser, const char *entry)
@@ -5793,9 +5941,39 @@ spv::Id Converter::Impl::build_equivalent_u32_raw_type(const llvm::Type *type)
 	return type_id;
 }
 
-bool Converter::Impl::emit_global_variables()
+static void collect_referenced_globals_from_value(const llvm::Value *val,
+                                                  UnorderedSet<const llvm::Value *> &visited_vals,
+                                                  UnorderedSet<const llvm::GlobalVariable *> &globals)
 {
-	auto &module = bitcode_parser.get_module();
+	if (!val)
+		return;
+
+	if (const auto *gv = llvm::dyn_cast<llvm::GlobalVariable>(val))
+	{
+		if (globals.insert(gv).second && gv->hasInitializer())
+			collect_referenced_globals_from_value(gv->getInitializer(), visited_vals, globals);
+		return;
+	}
+
+	if (const auto *cexpr = llvm::dyn_cast<llvm::ConstantExpr>(val))
+	{
+		if (!visited_vals.insert(val).second)
+			return;
+		for (unsigned i = 0, n = cexpr->getNumOperands(); i < n; i++)
+			collect_referenced_globals_from_value(cexpr->getOperand(i), visited_vals, globals);
+	}
+	else if (const auto *cagg = llvm::dyn_cast<llvm::ConstantAggregate>(val))
+	{
+		if (!visited_vals.insert(val).second)
+			return;
+		for (unsigned i = 0, n = cagg->getNumOperands(); i < n; i++)
+			collect_referenced_globals_from_value(cagg->getOperand(i), visited_vals, globals);
+	}
+}
+
+bool Converter::Impl::emit_global_variables(const Vector<llvm::Function *> &callees)
+{
+	auto &primary_module = bitcode_parser.get_module();
 
 	if (execution_model_has_incoming_payload(execution_model))
 		if (!emit_incoming_payload())
@@ -5805,116 +5983,149 @@ bool Converter::Impl::emit_global_variables()
 		if (!emit_hit_attribute())
 			return false;
 
-	for (auto itr = module.global_begin(); itr != module.global_end(); ++itr)
+	UnorderedSet<const llvm::GlobalVariable *> referenced_external_globals;
+	UnorderedSet<const llvm::Value *> visited_vals;
+	for (auto *callee : callees)
 	{
-		llvm::GlobalVariable &global = *itr;
-
-		auto address_space = static_cast<DXIL::AddressSpace>(global.getType()->getAddressSpace());
-
-		// Workarounds for DXR. RT resources tend to be declared with external linkage + structs.
-		// Groupshared is also declared with external linkage, even if that is bogus.
-		// Make sure we declare global internal struct LUTs at the very least ...
-		if (global.getLinkage() == llvm::GlobalVariable::ExternalLinkage &&
-		    address_space != DXIL::AddressSpace::GroupShared)
-		{
-			continue;
-		}
-
-		// Ignore @llvm.global_ctors(). Only observed once with dummy ctor.
-		// It probably is not intended to work.
-		if (global.getLinkage() == llvm::GlobalVariable::AppendingLinkage)
+		if (get_function_module(callee) == &primary_module)
 			continue;
 
-		spv::Id pointee_type_id = 0;
-		spv::Id scalar_type_id = 0;
-		bool padded_composite = false;
-		bool complex_composite = false;
-
-		if (address_space == DXIL::AddressSpace::Thread &&
-		    options.extended_robustness.constant_lut &&
-		    global.hasInitializer() &&
-		    global.isConstant())
+		for (auto &bb : *callee)
 		{
-			if (auto *array_type = llvm::dyn_cast<llvm::ArrayType>(global.getType()->getPointerElementType()))
+			for (auto &inst : bb)
 			{
-				scalar_type_id = get_type_id(array_type->getArrayElementType());
-				pointee_type_id = builder().makeArrayType(
-					scalar_type_id, builder().makeUintConstant(array_type->getArrayNumElements() + 1), false);
-				padded_composite = true;
-			}
-		}
-		else if (address_space == DXIL::AddressSpace::GroupShared &&
-		         shader_analysis.require_wmma)
-		{
-			// Workaround for bugged WMMA shaders.
-			// The shaders rely on AMD aligning LDS size to 512 bytes.
-			// This avoids overflow spilling into LDSTranspose area by mistake, which breaks some shaders.
-			if (auto *array_type = llvm::dyn_cast<llvm::ArrayType>(global.getType()->getPointerElementType()))
-			{
-				scalar_type_id = get_type_id(array_type->getArrayElementType());
-				uint32_t elem_count = array_type->getArrayNumElements();
-				uint32_t alignment = (512 * 8) / array_type->getArrayElementType()->getIntegerBitWidth();
-				elem_count = (elem_count + alignment - 1) & ~(alignment - 1);
-				pointee_type_id = builder().makeArrayType(
-					scalar_type_id, builder().makeUintConstant(elem_count), false);
-			}
-		}
-		else if (shader_analysis.require_wmma)
-		{
-			if (ags_alloca_or_global_filter(*this, &global, pointee_type_id))
-				complex_composite = true;
-		}
-
-		if (!pointee_type_id && group_shared_raw_u32.count(&global))
-		{
-			pointee_type_id = build_equivalent_u32_raw_type(global.getType()->getPointerElementType());
-			llvm_value_actual_type[&global] = pointee_type_id;
-		}
-
-		if (!pointee_type_id)
-			pointee_type_id = get_type_id(global.getType()->getPointerElementType());
-
-		// Happens for some global variables in DXR for some reason, benign.
-		if (pointee_type_id == 0)
-			continue;
-
-		spv::Id initializer_id = 0;
-
-		llvm::Constant *initializer = nullptr;
-		if (global.hasInitializer())
-			initializer = global.getInitializer();
-		if (initializer && llvm::isa<llvm::UndefValue>(initializer))
-			initializer = nullptr;
-
-		// This isn't allowed in DXIL, but was left in as a legacy quirk.
-		if (address_space == DXIL::AddressSpace::GroupShared)
-			initializer = nullptr;
-
-		if (initializer)
-		{
-			if (complex_composite)
-			{
-				if (!llvm::isa<llvm::ConstantAggregateZero>(initializer))
+				if (const auto *phi = llvm::dyn_cast<llvm::PHINode>(&inst))
 				{
-					LOGE("WMMA initializer must be all zero.\n");
-					return false;
+					for (unsigned i = 0, n = phi->getNumIncomingValues(); i < n; i++)
+						collect_referenced_globals_from_value(phi->getIncomingValue(i), visited_vals,
+						                                      referenced_external_globals);
 				}
-				initializer_id = builder().makeNullConstant(pointee_type_id);
+				for (unsigned i = 0, n = inst.getNumOperands(); i < n; i++)
+					collect_referenced_globals_from_value(inst.getOperand(i), visited_vals,
+					                                      referenced_external_globals);
 			}
-			else if (padded_composite)
-				initializer_id = get_padded_constant_array(pointee_type_id, initializer);
-			else
-				initializer_id = get_id_for_constant(initializer, 0);
 		}
+	}
 
-		spv::StorageClass storage_class = address_space == DXIL::AddressSpace::GroupShared
-		                                  ? spv::StorageClassWorkgroup : spv::StorageClassPrivate;
-		spv::Id var_id = create_variable_with_initializer(
-			get_effective_storage_class_fixed(&global, storage_class),
-			pointee_type_id, initializer_id);
+	for (size_t table_idx = 0; table_idx < resource_tables.size(); table_idx++)
+	{
+		const auto &module = *resource_tables[table_idx].module;
+		bool external_module = table_idx != 0;
 
-		decorate_relaxed_precision(global.getType()->getPointerElementType(), var_id, false);
-		rewrite_value(&global, var_id);
+		for (auto itr = module.global_begin(); itr != module.global_end(); ++itr)
+		{
+			llvm::GlobalVariable &global = *itr;
+
+			if (external_module && referenced_external_globals.count(&global) == 0)
+				continue;
+
+			auto address_space = static_cast<DXIL::AddressSpace>(global.getType()->getAddressSpace());
+
+			// Workarounds for DXR. RT resources tend to be declared with external linkage + structs.
+			// Groupshared is also declared with external linkage, even if that is bogus.
+			// Make sure we declare global internal struct LUTs at the very least ...
+			if (global.getLinkage() == llvm::GlobalVariable::ExternalLinkage &&
+			    address_space != DXIL::AddressSpace::GroupShared)
+			{
+				continue;
+			}
+
+			// Ignore @llvm.global_ctors(). Only observed once with dummy ctor.
+			// It probably is not intended to work.
+			if (global.getLinkage() == llvm::GlobalVariable::AppendingLinkage)
+				continue;
+
+			spv::Id pointee_type_id = 0;
+			spv::Id scalar_type_id = 0;
+			bool padded_composite = false;
+			bool complex_composite = false;
+
+			if (address_space == DXIL::AddressSpace::Thread &&
+			    options.extended_robustness.constant_lut &&
+			    global.hasInitializer() &&
+			    global.isConstant())
+			{
+				if (auto *array_type = llvm::dyn_cast<llvm::ArrayType>(global.getType()->getPointerElementType()))
+				{
+					scalar_type_id = get_type_id(array_type->getArrayElementType());
+					pointee_type_id = builder().makeArrayType(
+						scalar_type_id, builder().makeUintConstant(array_type->getArrayNumElements() + 1), false);
+					padded_composite = true;
+				}
+			}
+			else if (address_space == DXIL::AddressSpace::GroupShared &&
+			         shader_analysis.require_wmma)
+			{
+				// Workaround for bugged WMMA shaders.
+				// The shaders rely on AMD aligning LDS size to 512 bytes.
+				// This avoids overflow spilling into LDSTranspose area by mistake, which breaks some shaders.
+				if (auto *array_type = llvm::dyn_cast<llvm::ArrayType>(global.getType()->getPointerElementType()))
+				{
+					scalar_type_id = get_type_id(array_type->getArrayElementType());
+					uint32_t elem_count = array_type->getArrayNumElements();
+					uint32_t alignment = (512 * 8) / array_type->getArrayElementType()->getIntegerBitWidth();
+					elem_count = (elem_count + alignment - 1) & ~(alignment - 1);
+					pointee_type_id = builder().makeArrayType(
+						scalar_type_id, builder().makeUintConstant(elem_count), false);
+				}
+			}
+			else if (shader_analysis.require_wmma)
+			{
+				if (ags_alloca_or_global_filter(*this, &global, pointee_type_id))
+					complex_composite = true;
+			}
+
+			if (!pointee_type_id && group_shared_raw_u32.count(&global))
+			{
+				pointee_type_id = build_equivalent_u32_raw_type(global.getType()->getPointerElementType());
+				llvm_value_actual_type[&global] = pointee_type_id;
+			}
+
+			if (!pointee_type_id)
+				pointee_type_id = get_type_id(global.getType()->getPointerElementType());
+
+			// Happens for some global variables in DXR for some reason, benign.
+			if (pointee_type_id == 0)
+				continue;
+
+			spv::Id initializer_id = 0;
+
+			llvm::Constant *initializer = nullptr;
+			if (global.hasInitializer())
+				initializer = global.getInitializer();
+			if (initializer && llvm::isa<llvm::UndefValue>(initializer))
+				initializer = nullptr;
+
+			// This isn't allowed in DXIL, but was left in as a legacy quirk.
+			if (address_space == DXIL::AddressSpace::GroupShared)
+				initializer = nullptr;
+
+			if (initializer)
+			{
+				if (complex_composite)
+				{
+					if (!llvm::isa<llvm::ConstantAggregateZero>(initializer))
+					{
+						LOGE("WMMA initializer must be all zero.\n");
+						return false;
+					}
+					initializer_id = builder().makeNullConstant(pointee_type_id);
+				}
+				else if (padded_composite)
+					initializer_id = get_padded_constant_array(pointee_type_id, initializer);
+				else
+					initializer_id = get_id_for_constant(initializer, 0);
+			}
+
+			spv::StorageClass storage_class = address_space == DXIL::AddressSpace::GroupShared
+			                                  ? spv::StorageClassWorkgroup : spv::StorageClassPrivate;
+			spv::Id var_id = create_variable_with_initializer(
+				get_effective_storage_class_fixed(&global, storage_class),
+				pointee_type_id, initializer_id);
+
+			decorate_relaxed_precision(global.getType()->getPointerElementType(), var_id, false);
+			rewrite_value(&global, var_id);
+		}
 	}
 
 	return true;
@@ -7744,7 +7955,7 @@ bool Converter::Impl::ray_query_opacity_micromap_enabled()
 	if (!options.opacity_micromap_supported)
 		return false;
 
-	auto &module = bitcode_parser.get_module();
+	auto &module = get_current_module();
 	uint32_t sm_major = 0, sm_minor = 0;
 	get_shader_model(module, nullptr, &sm_major, &sm_minor);
 
@@ -8372,7 +8583,12 @@ Converter::Impl::build_node_main(const Vector<llvm::BasicBlock *> &visit_order,
 	// Set build point so alloca() functions can create variables correctly.
 	builder().setBuildPoint(node_entry);
 	auto *node_main = convert_function(visit_order, true);
-	leaves.push_back({ node_main, node_func });
+	llvm::Function *ep_func = get_entry_point_function(entry_point_meta);
+	bool node_is_structured = false;
+#ifdef HAVE_LLVMBC
+	node_is_structured = ep_func && ep_func->get_structured_control_flow();
+#endif
+	leaves.push_back({ node_main, node_func, node_is_structured });
 
 	auto *entry = pool.create_node();
 	current_block = &entry->ir.operations;
@@ -8604,9 +8820,17 @@ Converter::Impl::build_hull_main(const Vector<llvm::BasicBlock *> &visit_order,
 	auto *patch_main = convert_function(patch_visit_order, false);
 	builder().setBuildPoint(spirv_module.get_entry_function()->getEntryBlock());
 
+	llvm::Function *ep_func = get_entry_point_function(entry_point_meta);
+	bool hull_is_structured = false;
+	bool patch_is_structured = false;
+#ifdef HAVE_LLVMBC
+	hull_is_structured = ep_func && ep_func->get_structured_control_flow();
+	patch_is_structured = execution_mode_meta.patch_constant_function &&
+	                      execution_mode_meta.patch_constant_function->get_structured_control_flow();
+#endif
 	if (hull_main)
-		leaves.push_back({ hull_main, hull_func, false, true });
-	leaves.push_back({ patch_main, patch_func, false, true });
+		leaves.push_back({ hull_main, hull_func, hull_is_structured, { true } });
+	leaves.push_back({ patch_main, patch_func, patch_is_structured, { true } });
 
 	auto *entry = pool.create_node();
 
@@ -8832,13 +9056,210 @@ void Converter::Impl::emit_write_instrumentation_invocation_id(CFGNode *node)
 	add(store);
 }
 
-void Converter::Impl::gather_function_dependencies(llvm::Function *caller, Vector<llvm::Function *> &funcs)
+bool Converter::Impl::types_compatible(const llvm::Type *a, const llvm::Type *b, unsigned depth)
 {
-	if (std::find(funcs.begin(), funcs.end(), caller) != funcs.end())
-		return;
+	if (a == b)
+		return true;
+	if (!a || !b || depth > 32)
+		return false;
 
-	// Avoid exponential explosion while traversing.
-	funcs.push_back(caller);
+	auto id = a->getTypeID();
+	if (id != b->getTypeID())
+		return false;
+
+	switch (id)
+	{
+	case llvm::Type::TypeID::VoidTyID:
+	case llvm::Type::TypeID::HalfTyID:
+	case llvm::Type::TypeID::FloatTyID:
+	case llvm::Type::TypeID::DoubleTyID:
+	case llvm::Type::TypeID::LabelTyID:
+	case llvm::Type::TypeID::MetadataTyID:
+	case llvm::Type::TypeID::OpaqueTyID:
+		return true;
+
+	case llvm::Type::TypeID::IntegerTyID:
+		return a->getIntegerBitWidth() == b->getIntegerBitWidth();
+
+	case llvm::Type::TypeID::VectorTyID:
+		return a->getVectorNumElements() == b->getVectorNumElements() &&
+		       types_compatible(a->getVectorElementType(), b->getVectorElementType(), depth + 1);
+
+	case llvm::Type::TypeID::ArrayTyID:
+		return a->getArrayNumElements() == b->getArrayNumElements() &&
+		       types_compatible(a->getArrayElementType(), b->getArrayElementType(), depth + 1);
+
+	case llvm::Type::TypeID::PointerTyID:
+		return a->getPointerAddressSpace() == b->getPointerAddressSpace() &&
+		       types_compatible(a->getPointerElementType(), b->getPointerElementType(), depth + 1);
+
+	case llvm::Type::TypeID::StructTyID:
+	{
+		unsigned n = a->getStructNumElements();
+		if (n != b->getStructNumElements())
+			return false;
+		for (unsigned i = 0; i < n; i++)
+			if (!types_compatible(a->getStructElementType(i), b->getStructElementType(i), depth + 1))
+				return false;
+		return true;
+	}
+
+	case llvm::Type::TypeID::FunctionTyID:
+	{
+		auto *fa = llvm::cast<llvm::FunctionType>(a);
+		auto *fb = llvm::cast<llvm::FunctionType>(b);
+		unsigned n = fa->getNumParams();
+		if (n != fb->getNumParams())
+			return false;
+		if (!types_compatible(fa->getReturnType(), fb->getReturnType(), depth + 1))
+			return false;
+		for (unsigned i = 0; i < n; i++)
+			if (!types_compatible(fa->getParamType(i), fb->getParamType(i), depth + 1))
+				return false;
+		return true;
+	}
+
+	default:
+		return false;
+	}
+}
+
+static llvm::Function *find_defined_function_in_module(const llvm::Module &mod, const String &defined_name)
+{
+#ifdef HAVE_LLVMBC
+	for (llvm::Function *f : mod)
+	{
+		if (!f || f->empty())
+			continue;
+		if (f->getName() == defined_name || mangled_entry_points_equal(f->getName().c_str(), defined_name.c_str()))
+			return f;
+	}
+#else
+	for (const llvm::Function &f : mod)
+	{
+		if (f.empty())
+			continue;
+		String fname(f.getName().str().c_str());
+		if (fname == defined_name || mangled_entry_points_equal(fname.c_str(), defined_name.c_str()))
+			return const_cast<llvm::Function *>(&f);
+	}
+#endif
+	return nullptr;
+}
+
+llvm::Function *Converter::Impl::resolve_callee_function(llvm::Function *fn, bool *ambiguous)
+{
+	if (ambiguous)
+		*ambiguous = false;
+
+	if (!fn || !fn->empty())
+		return fn;
+
+	auto cached = resolved_external_functions.find(fn);
+	if (cached != resolved_external_functions.end())
+	{
+		if (ambiguous)
+			*ambiguous = cached->second.ambiguous;
+		return cached->second.def_func;
+	}
+
+	String call_name = get_function_name(fn);
+	String call_plain = demangle_entry_point(call_name);
+	const llvm::FunctionType *call_type = fn->getFunctionType();
+
+	// Lazily resolve each external entry's llvm::Function * inside its module.
+	for (auto &ext : external_functions)
+	{
+		if (!ext.def_func && ext.bitcode_parser)
+			ext.def_func = find_defined_function_in_module(ext.bitcode_parser->get_module(), ext.defined_name);
+	}
+
+	// Pass 1: exact mangled name match + structural signature compatibility.
+	llvm::Function *matched = nullptr;
+	bool is_ambiguous = false;
+
+	for (const auto &ext : external_functions)
+	{
+		if (!ext.def_func)
+			continue;
+
+		const String *mangled_alias = nullptr;
+		if (!ext.exported_mangled_name.empty())
+			mangled_alias = &ext.exported_mangled_name;
+		else if (ext.exported_plain_name.empty())
+			mangled_alias = &ext.defined_name;
+
+		if (!mangled_alias)
+			continue;
+
+		if (!mangled_entry_points_equal(call_name.c_str(), mangled_alias->c_str()))
+			continue;
+
+		if (!types_compatible(call_type, ext.def_func->getFunctionType()))
+			continue;
+
+		if (!matched)
+			matched = ext.def_func;
+		else if (matched != ext.def_func)
+		{
+			is_ambiguous = true;
+			matched = nullptr;
+			break;
+		}
+	}
+
+	// Pass 2: unmangled alias match + structural signature compatibility (handles overloads and ExportToRename).
+	if (!matched && !is_ambiguous)
+	{
+		for (const auto &ext : external_functions)
+		{
+			if (!ext.def_func)
+				continue;
+
+			String plain_alias;
+			if (!ext.exported_plain_name.empty())
+				plain_alias = ext.exported_plain_name;
+			else if (ext.exported_mangled_name.empty())
+				plain_alias = demangle_entry_point(ext.defined_name);
+			else
+				continue;
+
+			if (call_plain != plain_alias)
+				continue;
+
+			if (!types_compatible(call_type, ext.def_func->getFunctionType()))
+				continue;
+
+			if (!matched)
+				matched = ext.def_func;
+			else if (matched != ext.def_func)
+			{
+				is_ambiguous = true;
+				matched = nullptr;
+				break;
+			}
+		}
+	}
+
+	resolved_external_functions[fn] = { matched, is_ambiguous };
+	if (ambiguous)
+		*ambiguous = is_ambiguous;
+	return matched;
+}
+
+bool Converter::Impl::gather_function_dependencies(llvm::Function *caller, Vector<llvm::Function *> &funcs,
+                                                   UnorderedSet<llvm::Function *> &visiting)
+{
+	if (visiting.count(caller) != 0)
+	{
+		LOGE("Recursive function call cycle detected involving '%s'.\n", get_function_name(caller).c_str());
+		return false;
+	}
+
+	if (std::find(funcs.begin(), funcs.end(), caller) != funcs.end())
+		return true;
+
+	visiting.insert(caller);
 
 	for (auto &bb : *caller)
 	{
@@ -8847,18 +9268,35 @@ void Converter::Impl::gather_function_dependencies(llvm::Function *caller, Vecto
 			if (const auto *call_inst = llvm::dyn_cast<llvm::CallInst>(&inst))
 			{
 				auto *fn = call_inst->getCalledFunction();
-				if (strncmp(fn->getName().data(), "dx.op", 5) != 0 &&
+				if (!fn)
+					continue;
+				if (strncmp(fn->getName().data(), "dx.op.", 6) != 0 &&
 				    strncmp(fn->getName().data(), "llvm.", 5) != 0)
 				{
-					gather_function_dependencies(fn, funcs);
+					bool ambiguous = false;
+					llvm::Function *resolved = resolve_callee_function(fn, &ambiguous);
+					if (ambiguous)
+					{
+						LOGE("External function call '%s' is ambiguous.\n", get_function_name(fn).c_str());
+						return false;
+					}
+					if (!resolved)
+					{
+						LOGE("Function '%s' is declared but has no definition.\n", get_function_name(fn).c_str());
+						return false;
+					}
+					if (!gather_function_dependencies(resolved, funcs, visiting))
+						return false;
 				}
 			}
 		}
 	}
 
+	visiting.erase(caller);
+
 	// Ensure leaves come before their caller.
-	funcs.erase(std::find(funcs.begin(), funcs.end(), caller));
 	funcs.push_back(caller);
+	return true;
 }
 
 bool Converter::Impl::build_callee_functions(CFGNodePool &pool,
@@ -8877,6 +9315,8 @@ bool Converter::Impl::build_callee_functions(CFGNodePool &pool,
 			LOGE("Function '%s' is declared but has no definition.\n", get_function_name(leaf_func).c_str());
 			return false;
 		}
+
+		ScopedModule scoped_mod(current_module, get_function_module(leaf_func));
 
 		Vector<spv::Id> arg_types;
 		spv::Block *spv_entry;
@@ -8926,7 +9366,11 @@ bool Converter::Impl::build_callee_functions(CFGNodePool &pool,
 		if (!entry)
 			return false;
 
-		leaves.push_back({ entry, spv_func });
+		bool leaf_is_structured = false;
+#ifdef HAVE_LLVMBC
+		leaf_is_structured = leaf_func->get_structured_control_flow();
+#endif
+		leaves.push_back({ entry, spv_func, leaf_is_structured });
 	}
 
 	builder().setBuildPoint(spirv_module.get_entry_function()->getEntryBlock());
@@ -9486,36 +9930,39 @@ bool Converter::Impl::declares_globally_coherent_images()
 		}
 	}
 
-	auto &module = bitcode_parser.get_module();
-	auto *resource_meta = module.getNamedMetadata("dx.resources");
-	if (!resource_meta)
-		return false;
-
-	auto *metas = resource_meta->getOperand(0);
-
-	if (!metas->getOperand(1))
-		return false;
-
-	auto *uavs = llvm::dyn_cast<llvm::MDNode>(metas->getOperand(1));
-	if (!uavs)
-		return false;
-
-	unsigned num_uavs = uavs->getNumOperands();
-	for (unsigned i = 0; i < num_uavs; i++)
+	for (size_t table_idx = 0; table_idx < resource_tables.size(); table_idx++)
 	{
-		auto *uav = llvm::cast<llvm::MDNode>(uavs->getOperand(i));
+		const auto &table = resource_tables[table_idx];
+		const llvm::MDNode *uavs = table.type_metas[uint32_t(DXIL::ResourceType::UAV)];
+		if (!uavs)
+			continue;
 
-		auto resource_kind = static_cast<DXIL::ResourceKind>(get_constant_metadata(uav, 6));
-		bool is_rov = get_constant_metadata(uav, 9) != 0;
-		bool globally_coherent = get_constant_metadata(uav, 7) != 0 || is_rov;
-
-		// Technically, we don't know if we're going to map a buffer into texel buffer,
-		// but this is only for workaround purposes.
-		if (globally_coherent &&
-		    resource_kind != DXIL::ResourceKind::RawBuffer &&
-		    resource_kind != DXIL::ResourceKind::StructuredBuffer)
+		bool external_module = table_idx != 0;
+		unsigned num_uavs = uavs->getNumOperands();
+		for (unsigned i = 0; i < num_uavs; i++)
 		{
-			return true;
+			auto *uav = llvm::cast<llvm::MDNode>(uavs->getOperand(i));
+			if (external_module)
+			{
+				unsigned index = table.index_offset[uint32_t(DXIL::ResourceType::UAV)] + get_constant_metadata(uav, 0);
+				auto var_meta = get_resource_variable_meta(uav);
+				if ((!var_meta.is_lib_variable || !var_meta.is_active) &&
+				    active_external_resources[uint32_t(DXIL::ResourceType::UAV)].count(index) == 0)
+					continue;
+			}
+
+			auto resource_kind = static_cast<DXIL::ResourceKind>(get_constant_metadata(uav, 6));
+			bool is_rov = get_constant_metadata(uav, 9) != 0;
+			bool globally_coherent = get_constant_metadata(uav, 7) != 0 || is_rov;
+
+			// Technically, we don't know if we're going to map a buffer into texel buffer,
+			// but this is only for workaround purposes.
+			if (globally_coherent &&
+			    resource_kind != DXIL::ResourceKind::RawBuffer &&
+			    resource_kind != DXIL::ResourceKind::StructuredBuffer)
+			{
+				return true;
+			}
 		}
 	}
 
@@ -9657,8 +10104,43 @@ ConvertedFunction Converter::Impl::convert_entry_point()
 		need_bda = true;
 	if (!emit_resources_global_mapping())
 		return result;
-	if (!analyze_instructions(func, visit_order))
+
+	Vector<llvm::Function *> callees;
+	UnorderedSet<llvm::Function *> visiting;
+	if (func && !gather_function_dependencies(func, callees, visiting))
 		return result;
+
+	for (auto *callee : callees)
+	{
+		if (!register_module_resource_table(get_function_module(callee)))
+			return result;
+	}
+
+	{
+		ScopedModule scoped_mod(current_module, &module);
+		if (!analyze_instructions(func, visit_order))
+			return result;
+	}
+
+	UnorderedSet<llvm::Function *> analyzed_callees;
+	if (func)
+		analyzed_callees.insert(func);
+
+	for (auto *leaf_func : callees)
+	{
+		if (!analyzed_callees.insert(leaf_func).second)
+			continue;
+		if (leaf_func->empty())
+		{
+			LOGE("Function '%s' is declared but has no definition.\n",
+			     get_function_name(leaf_func).c_str());
+			return result;
+		}
+		ScopedModule scoped_mod(current_module, get_function_module(leaf_func));
+		auto visit = build_function_bb_visit_order(leaf_func);
+		if (!analyze_instructions(leaf_func, visit))
+			return result;
+	}
 
 	if (options.quirks.legacy_memory_model_coherent_images &&
 	    declares_globally_coherent_images() &&
@@ -9688,33 +10170,37 @@ ConvertedFunction Converter::Impl::convert_entry_point()
 			return result;
 		}
 		patch_visit_order = build_function_bb_visit_order_and_register(execution_mode_meta.patch_constant_function, pool);
-	}
 
-	Vector<llvm::Function *> callees;
-	if (func)
-		gather_function_dependencies(func, callees);
-	if (execution_mode_meta.patch_constant_function)
-		gather_function_dependencies(execution_mode_meta.patch_constant_function, callees);
-	for (auto *callee : callees)
-		for (auto &bb : *callee)
-			hit_object.blocks.push_back(&bb);
+		visiting.clear();
+		if (!gather_function_dependencies(execution_mode_meta.patch_constant_function, callees, visiting))
+			return result;
 
-	// Analyze all leaf functions.
-	for (auto *leaf_func : callees)
-	{
-		if (leaf_func != func)
+		for (auto *callee : callees)
 		{
+			if (!register_module_resource_table(get_function_module(callee)))
+				return result;
+		}
+
+		for (auto *leaf_func : callees)
+		{
+			if (!analyzed_callees.insert(leaf_func).second)
+				continue;
 			if (leaf_func->empty())
 			{
 				LOGE("Function '%s' is declared but has no definition.\n",
 				     get_function_name(leaf_func).c_str());
 				return result;
 			}
+			ScopedModule scoped_mod(current_module, get_function_module(leaf_func));
 			auto visit = build_function_bb_visit_order(leaf_func);
 			if (!analyze_instructions(leaf_func, visit))
 				return result;
 		}
 	}
+
+	for (auto *callee : callees)
+		for (auto &bb : *callee)
+			hit_object.blocks.push_back(&bb);
 
 	if (!emit_resources())
 		return result;
@@ -9726,7 +10212,7 @@ ConvertedFunction Converter::Impl::convert_entry_point()
 		return result;
 	if (!emit_other_variables())
 		return result;
-	if (!emit_global_variables())
+	if (!emit_global_variables(callees))
 		return result;
 
 	if (options.extended_non_semantic_info)
@@ -9752,30 +10238,33 @@ ConvertedFunction Converter::Impl::convert_entry_point()
 	if (!build_callee_functions(pool, callees, result.leaf_functions))
 		return result;
 
-	if (execution_model == spv::ExecutionModelTessellationControl)
-		result.entry = build_hull_main(visit_order, patch_visit_order, pool, result.leaf_functions);
-	else if (execution_model_lib_target && execution_model == spv::ExecutionModelGLCompute)
-		result.entry = build_node_main(visit_order, pool, result.leaf_functions);
-	else
 	{
-		result.entry.entry = convert_function(visit_order, true);
+		ScopedModule scoped_mod(current_module, &module);
+		if (execution_model == spv::ExecutionModelTessellationControl)
+			result.entry = build_hull_main(visit_order, patch_visit_order, pool, result.leaf_functions);
+		else if (execution_model_lib_target && execution_model == spv::ExecutionModelGLCompute)
+			result.entry = build_node_main(visit_order, pool, result.leaf_functions);
+		else
+		{
+			result.entry.entry = convert_function(visit_order, true);
 
-		result.entry.func = spirv_module.get_entry_function();
+			result.entry.func = spirv_module.get_entry_function();
 
-		result.entry.fixup_passes.flatten_subgroup_shuffles = shader_analysis.require_subgroup_shuffles;
-		result.entry.fixup_passes.fixup_loop_header_undef_phis = options.quirks.fixup_loop_header_undef_phis;
+			result.entry.fixup_passes.flatten_subgroup_shuffles = shader_analysis.require_subgroup_shuffles;
+			result.entry.fixup_passes.fixup_loop_header_undef_phis = options.quirks.fixup_loop_header_undef_phis;
 
-		// These passes cannot and should not be run before structurizer.
-		result.entry.fixup_passes.stage_io_analysis =
-			execution_model == spv::ExecutionModelVertex ||
-			execution_model == spv::ExecutionModelFragment ||
-			execution_model == spv::ExecutionModelTessellationEvaluation;
-		result.entry.fixup_passes.rov_analysis = execution_mode_meta.declares_rov;
-		result.entry.fixup_passes.rewrite_auto_group_shared_barrier =
-			shader_analysis.needs_auto_group_shared_barriers && options.quirks.group_shared_auto_barrier;
-		// TESC is handled by build_hull.
-		// Geometry is too weird to deal with here. Every EmitVertex makes everything undef.
-		// Compute doesn't have stage output. Mesh cannot be fixed up.
+			// These passes cannot and should not be run before structurizer.
+			result.entry.fixup_passes.stage_io_analysis =
+				execution_model == spv::ExecutionModelVertex ||
+				execution_model == spv::ExecutionModelFragment ||
+				execution_model == spv::ExecutionModelTessellationEvaluation;
+			result.entry.fixup_passes.rov_analysis = execution_mode_meta.declares_rov;
+			result.entry.fixup_passes.rewrite_auto_group_shared_barrier =
+				shader_analysis.needs_auto_group_shared_barriers && options.quirks.group_shared_auto_barrier;
+			// TESC is handled by build_hull.
+			// Geometry is too weird to deal with here. Every EmitVertex makes everything undef.
+			// Compute doesn't have stage output. Mesh cannot be fixed up.
+		}
 	}
 
 #ifdef HAVE_LLVMBC
@@ -9783,8 +10272,6 @@ ConvertedFunction Converter::Impl::convert_entry_point()
 	{
 		// For TESC, the entry is a custom dispatch function.
 		result.entry.is_structured = execution_model != spv::ExecutionModelTessellationControl;
-		for (auto &leaf : result.leaf_functions)
-			leaf.is_structured = true;
 	}
 #endif
 
@@ -10681,6 +11168,16 @@ bool Converter::recognizes_option(Option cap)
 void Converter::set_entry_point(const char *entry)
 {
 	impl->options.entry_point = entry;
+}
+
+void Converter::add_external_function(const ExternalFunction &func)
+{
+	Impl::ExternalFunctionEntry entry = {};
+	entry.bitcode_parser = func.bitcode_parser;
+	entry.defined_name = func.defined_name;
+	entry.exported_mangled_name = func.exported_mangled_name;
+	entry.exported_plain_name = func.exported_plain_name;
+	impl->external_functions.push_back(std::move(entry));
 }
 
 void Converter::add_root_parameter_mapping(uint32_t root_parameter_index, uint32_t offset)

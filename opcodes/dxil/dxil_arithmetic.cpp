@@ -182,7 +182,7 @@ bool emit_isfinite_instruction(Converter::Impl &impl, const llvm::CallInst *inst
 
 static bool is_legacy_shader_model(Converter::Impl &impl)
 {
-	auto &module = impl.bitcode_parser.get_module();
+	auto &module = impl.get_current_module();
 	uint32_t sm_major = 0, sm_minor = 0;
 	Converter::Impl::get_shader_model(module, nullptr, &sm_major, &sm_minor);
 	return sm_major * 100 + sm_minor < 609;

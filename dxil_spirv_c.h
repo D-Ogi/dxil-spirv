@@ -1041,6 +1041,15 @@ DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_parsed_blob_get_entry_point_demangl
                                                                                         unsigned index,
                                                                                         const char **demangled_entry);
 DXIL_SPV_PUBLIC_API dxil_spv_bool dxil_spv_parsed_blob_has_function(dxil_spv_parsed_blob blob, const char *entry);
+DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_parsed_blob_get_num_functions(dxil_spv_parsed_blob blob, unsigned *count);
+DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_parsed_blob_get_function_name(dxil_spv_parsed_blob blob,
+                                                                           unsigned index,
+                                                                           const char **mangled_name);
+DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_parsed_blob_get_function_demangled_name(dxil_spv_parsed_blob blob,
+                                                                                     unsigned index,
+                                                                                     const char **demangled_name);
+DXIL_SPV_PUBLIC_API dxil_spv_bool dxil_spv_parsed_blob_entry_has_external_calls(dxil_spv_parsed_blob blob,
+                                                                                const char *entry);
 
 #ifdef DXIL_SPV_ENABLE_EXPERIMENTAL_WORKGRAPHS
 /* The position of the entry point in the RDAT function table of a library, which is the export order.
@@ -1089,6 +1098,18 @@ DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_create_converter_with_reflection(dx
 DXIL_SPV_PUBLIC_API void dxil_spv_converter_free(dxil_spv_converter converter);
 
 DXIL_SPV_PUBLIC_API void dxil_spv_converter_set_entry_point(dxil_spv_converter converter, const char *entry_point);
+
+typedef struct dxil_spv_external_function
+{
+	dxil_spv_parsed_blob blob;         /* Borrowed: must outlive dxil_spv_converter_run() */
+	const char *defined_name;          /* Exact mangled LLVM function name inside blob */
+	const char *exported_mangled_name; /* Optional exported mangled alias (or NULL) */
+	const char *exported_plain_name;   /* Optional exported unmangled alias (or NULL) */
+} dxil_spv_external_function;
+
+DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_converter_add_external_function(
+	dxil_spv_converter converter,
+	const dxil_spv_external_function *external_function);
 
 DXIL_SPV_PUBLIC_API void dxil_spv_converter_set_stage_input_remapper(
 		dxil_spv_converter converter,

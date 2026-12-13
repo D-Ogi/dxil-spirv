@@ -241,6 +241,75 @@ struct Converter::Impl
 	LLVMBCParser *bitcode_reflection_parser;
 	SPIRVModule &spirv_module;
 
+	struct ExternalFunctionEntry
+	{
+		const LLVMBCParser *bitcode_parser = nullptr;
+		String defined_name;
+		String exported_mangled_name;
+		String exported_plain_name;
+		llvm::Function *def_func = nullptr;
+	};
+	Vector<ExternalFunctionEntry> external_functions;
+
+	struct ResolvedCallee
+	{
+		llvm::Function *def_func = nullptr;
+		bool ambiguous = false;
+	};
+	UnorderedMap<const llvm::Function *, ResolvedCallee> resolved_external_functions;
+
+	struct ModuleResourceTable
+	{
+		const llvm::Module *module = nullptr;
+		unsigned index_offset[4] = {};
+		const llvm::MDNode *type_metas[4] = {};
+	};
+	Vector<ModuleResourceTable> resource_tables;
+	UnorderedMap<const llvm::Module *, size_t> module_to_resource_table;
+	Vector<const llvm::MDNode *> unified_resource_md[4];
+	UnorderedSet<unsigned> active_external_resources[4];
+	const llvm::Module *current_module = nullptr;
+
+	struct ScopedModule
+	{
+		const llvm::Module *&slot;
+		const llvm::Module *prev;
+
+		ScopedModule(const llvm::Module *&slot_, const llvm::Module *mod)
+		    : slot(slot_)
+		    , prev(slot_)
+		{
+			slot = mod;
+		}
+
+		~ScopedModule()
+		{
+			slot = prev;
+		}
+	};
+
+	static const llvm::Module *get_function_module(const llvm::Function *func)
+	{
+		if (!func)
+			return nullptr;
+#ifdef HAVE_LLVMBC
+		return &func->getParent();
+#else
+		return func->getParent();
+#endif
+	}
+
+	const llvm::Module &get_current_module() const
+	{
+		return current_module ? *current_module : bitcode_parser.get_module();
+	}
+
+	static bool types_compatible(const llvm::Type *a, const llvm::Type *b, unsigned depth = 0);
+	llvm::Function *resolve_callee_function(llvm::Function *fn, bool *ambiguous = nullptr);
+	bool register_module_resource_table(const llvm::Module *mod);
+	unsigned map_local_resource_index(DXIL::ResourceType type, unsigned local_index) const;
+	void mark_external_resource_active(DXIL::ResourceType type, unsigned unified_index);
+
 	struct BlockMeta
 	{
 		explicit BlockMeta(llvm::BasicBlock *bb_)
@@ -271,7 +340,8 @@ struct Converter::Impl
 	ConvertedFunction::Function build_node_main(const Vector<llvm::BasicBlock *> &bbs,
 	                                            CFGNodePool &pool,
 	                                            Vector<ConvertedFunction::Function> &leaves);
-	void gather_function_dependencies(llvm::Function *caller, Vector<llvm::Function *> &funcs);
+	bool gather_function_dependencies(llvm::Function *caller, Vector<llvm::Function *> &funcs,
+	                                  UnorderedSet<llvm::Function *> &visiting);
 	bool build_callee_functions(CFGNodePool &pool, const Vector<llvm::Function *> &callees,
 	                            Vector<ConvertedFunction::Function> &leaves);
 	spv::Id get_id_for_value(const llvm::Value *value, unsigned forced_integer_width = 0);
@@ -288,7 +358,7 @@ struct Converter::Impl
 	bool emit_stage_output_variables();
 	bool emit_patch_variables();
 	bool emit_other_variables();
-	bool emit_global_variables();
+	bool emit_global_variables(const Vector<llvm::Function *> &callees);
 	bool emit_incoming_payload();
 	bool emit_hit_attribute();
 	void emit_interpolation_decorations(spv::Id variable_id, DXIL::InterpolationMode mode);
@@ -433,15 +503,15 @@ struct Converter::Impl
 
 	llvm::MDNode *entry_point_meta = nullptr;
 	bool emit_resources_global_mapping();
-	bool emit_resources_global_mapping(DXIL::ResourceType type, const llvm::MDNode *node);
+	bool emit_resources_global_mapping(DXIL::ResourceType type, const llvm::MDNode *node, unsigned index_offset = 0);
 	bool emit_resources();
 	bool emit_global_heaps();
 	bool emit_descriptor_heap_introspection_buffer();
 	bool emit_descriptor_heap_size_ubo();
-	bool emit_srvs(const llvm::MDNode *srvs, const llvm::MDNode *refl);
-	bool emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *refl);
-	bool emit_cbvs(const llvm::MDNode *cbvs, const llvm::MDNode *refl);
-	bool emit_samplers(const llvm::MDNode *samplers, const llvm::MDNode *refl);
+	bool emit_srvs(const llvm::MDNode *srvs, const llvm::MDNode *refl, unsigned index_offset, bool external_module);
+	bool emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *refl, unsigned index_offset, bool external_module);
+	bool emit_cbvs(const llvm::MDNode *cbvs, const llvm::MDNode *refl, unsigned index_offset, bool external_module);
+	bool emit_samplers(const llvm::MDNode *samplers, const llvm::MDNode *refl, unsigned index_offset, bool external_module);
 	bool emit_shader_record_buffer();
 	bool declares_globally_coherent_images();
 	spv::Id emit_shader_record_buffer_block_type(bool physical_storage);

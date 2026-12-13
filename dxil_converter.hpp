@@ -1148,6 +1148,14 @@ enum class MetaDescriptorKind
 	ReadonlySSBO
 };
 
+struct ExternalFunction
+{
+	const LLVMBCParser *bitcode_parser;
+	String defined_name;
+	String exported_mangled_name;
+	String exported_plain_name;
+};
+
 class Converter
 {
 public:
@@ -1164,9 +1172,12 @@ public:
 	                              const char *entry = nullptr);
 
 	static Vector<String> get_entry_points(const LLVMBCParser &parser);
+	static Vector<String> get_defined_functions(const LLVMBCParser &parser);
 	static bool entry_point_matches(const String &mangled, const char *user);
 	static bool has_function(const LLVMBCParser &parser, const char *entry);
+	static bool entry_has_external_calls(const LLVMBCParser &parser, const char *entry);
 	void set_entry_point(const char *entry);
+	void add_external_function(const ExternalFunction &func);
 	const String &get_compiled_entry_point() const;
 
 	void add_option(const OptionBase &cap);

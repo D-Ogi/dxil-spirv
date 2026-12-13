@@ -124,3 +124,11 @@ dxil_spirv_lib = static_library('dxil-spirv', dxil_spirv_src,
 dxil_spirv_dep = declare_dependency(
   include_directories : include_directories('.'),
   link_with           : [ dxil_spirv_lib ])
+
+if not meson.is_subproject()
+  external_function_link_test = executable('external_function_link_test',
+    'tests/external_function_link_test.cpp',
+    dependencies : [ dxil_spirv_dep ],
+    override_options : [ 'cpp_std=' + dxil_spirv_cpp_std ])
+  test('external-function-link', external_function_link_test, timeout : 60)
+endif

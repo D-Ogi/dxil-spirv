@@ -110,6 +110,10 @@ public:
 		return ValueKind::Function;
 	}
 	explicit Function(FunctionType *function_type, uint64_t value_id, Module &module);
+	Module &getParent() const
+	{
+		return module;
+	}
 	const String &getName() const;
 
 	void set_basic_blocks(Vector<BasicBlock *> basic_blocks);

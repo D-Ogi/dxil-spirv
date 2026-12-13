@@ -2391,7 +2391,8 @@ bool emit_create_handle_instruction(Converter::Impl &impl, const llvm::CallInst 
 	get_constant_operand(instruction, 4, &non_uniform);
 
 	auto resource_type = static_cast<DXIL::ResourceType>(resource_type_operand);
-	return emit_create_handle(impl, instruction, resource_type, resource_range,
+	unsigned unified_index = impl.map_local_resource_index(resource_type, resource_range);
+	return emit_create_handle(impl, instruction, resource_type, unified_index,
 	                          instruction->getOperand(3), non_uniform != 0);
 }
 

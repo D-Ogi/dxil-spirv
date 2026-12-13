@@ -1191,12 +1191,17 @@ bool analyze_dxil_instruction_primary_pass(Converter::Impl &impl, const llvm::Ca
 		if (!get_constant_operand(instruction, 2, &resource_range))
 			return false;
 
-		if (static_cast<DXIL::ResourceType>(resource_type_operand) == DXIL::ResourceType::UAV)
-			impl.llvm_value_to_uav_resource_index_map[instruction] = resource_range;
-		else if (static_cast<DXIL::ResourceType>(resource_type_operand) == DXIL::ResourceType::SRV)
-			impl.llvm_value_to_srv_resource_index_map[instruction] = resource_range;
-		else if (static_cast<DXIL::ResourceType>(resource_type_operand) == DXIL::ResourceType::CBV)
-			impl.llvm_value_to_cbv_resource_index_map[instruction] = resource_range;
+		auto res_type = static_cast<DXIL::ResourceType>(resource_type_operand);
+		unsigned unified_index = impl.map_local_resource_index(res_type, resource_range);
+
+		if (res_type == DXIL::ResourceType::UAV)
+			impl.llvm_value_to_uav_resource_index_map[instruction] = unified_index;
+		else if (res_type == DXIL::ResourceType::SRV)
+			impl.llvm_value_to_srv_resource_index_map[instruction] = unified_index;
+		else if (res_type == DXIL::ResourceType::CBV)
+			impl.llvm_value_to_cbv_resource_index_map[instruction] = unified_index;
+
+		impl.mark_external_resource_active(res_type, unified_index);
 
 		if (impl.options.descriptor_qa_enabled && impl.options.descriptor_qa_sink_handles)
 			impl.resource_handle_to_block[instruction] = bb;
@@ -1217,6 +1222,7 @@ bool analyze_dxil_instruction_primary_pass(Converter::Impl &impl, const llvm::Ca
 			impl.llvm_value_to_cbv_resource_index_map[instruction] = itr->second.meta_index;
 
 		impl.llvm_active_global_resource_variables.insert(itr->second.variable);
+		impl.mark_external_resource_active(itr->second.type, itr->second.meta_index);
 
 		if (impl.options.descriptor_qa_enabled && impl.options.descriptor_qa_sink_handles)
 			impl.resource_handle_to_block[instruction] = bb;
@@ -1294,6 +1300,8 @@ bool analyze_dxil_instruction_primary_pass(Converter::Impl &impl, const llvm::Ca
 				impl.llvm_value_to_srv_resource_index_map[instruction] = meta.binding_index;
 			else if (meta.resource_type == DXIL::ResourceType::CBV)
 				impl.llvm_value_to_cbv_resource_index_map[instruction] = meta.binding_index;
+
+			impl.mark_external_resource_active(meta.resource_type, meta.binding_index);
 		}
 
 		if (impl.options.descriptor_qa_enabled && impl.options.descriptor_qa_sink_handles)
@@ -1328,12 +1336,14 @@ bool analyze_dxil_instruction_primary_pass(Converter::Impl &impl, const llvm::Ca
 	{
 		auto *payload = instruction->getOperand(3);
 		auto *type = payload->getType();
-		if (impl.llvm_hit_attribute_output_type && impl.llvm_hit_attribute_output_type != type)
+		if (impl.llvm_hit_attribute_output_type &&
+		    !Converter::Impl::types_compatible(impl.llvm_hit_attribute_output_type, type))
 		{
 			LOGE("Hit attribute types must match.\n");
 			return false;
 		}
-		impl.llvm_hit_attribute_output_type = type;
+		if (!impl.llvm_hit_attribute_output_type)
+			impl.llvm_hit_attribute_output_type = type;
 		break;
 	}
 
@@ -1406,7 +1416,7 @@ bool analyze_dxil_instruction_primary_pass(Converter::Impl &impl, const llvm::Ca
 		    impl.execution_model == spv::ExecutionModelMeshEXT)
 		{
 			uint32_t sm_major = 0, sm_minor = 0;
-			Converter::Impl::get_shader_model(impl.bitcode_parser.get_module(), nullptr, &sm_major, &sm_minor);
+			Converter::Impl::get_shader_model(impl.get_current_module(), nullptr, &sm_major, &sm_minor);
 			if (sm_major * 1000 + sm_minor >= 6006)
 			{
 				// In SM 6.6, the semantics of quad ops in compute changes.
@@ -1584,7 +1594,7 @@ bool analyze_dxil_instruction_primary_pass(Converter::Impl &impl, const llvm::Ca
 		// that HLSL compiler wouldn't be able to catch.
 
 		uint32_t sm_major = 0, sm_minor = 0;
-		Converter::Impl::get_shader_model(impl.bitcode_parser.get_module(), nullptr, &sm_major, &sm_minor);
+		Converter::Impl::get_shader_model(impl.get_current_module(), nullptr, &sm_major, &sm_minor);
 		bool is_legacy = sm_major * 100 + sm_minor < 609;
 
 		if (impl.shader_analysis.ray_query.requires_opacity_micromap_tracing ||

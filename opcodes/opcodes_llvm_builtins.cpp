@@ -3192,6 +3192,13 @@ static void emit_copy_memory(Converter::Impl &impl, spv::Id target, spv::Id sour
 
 bool emit_call_instruction(Converter::Impl &impl, const llvm::CallInst &inst)
 {
+	const llvm::Function *callee = impl.resolve_callee_function(inst.getCalledFunction());
+	if (!callee)
+	{
+		LOGE("Failed to resolve callee function '%s'.\n", inst.getCalledFunction()->getName().c_str());
+		return false;
+	}
+
 	struct WriteBack
 	{
 		spv::Id pointer;
@@ -3220,7 +3227,8 @@ bool emit_call_instruction(Converter::Impl &impl, const llvm::CallInst &inst)
 			// and it would not be possible to implement aliasing model with temporary copies like these.
 			// For non-function pointers, we skip the check. It's unclear if this ever comes up in practice,
 			// but assume it's fine to YOLO it until we see evidence of breakage in the wild.
-			if (!inst.getCalledFunction()->getArg(i)->hasNoAliasAttr())
+			const llvm::Argument *callee_arg = callee->getArg(i);
+			if (!callee_arg || !callee_arg->hasNoAliasAttr())
 			{
 				LOGE("Function calls with pointers must use noalias attribute.\n");
 				return false;
@@ -3239,7 +3247,7 @@ bool emit_call_instruction(Converter::Impl &impl, const llvm::CallInst &inst)
 	}
 
 	auto *call = impl.allocate(spv::OpFunctionCall, &inst);
-	call->add_id(impl.get_id_for_value(inst.getCalledFunction()));
+	call->add_id(impl.get_id_for_value(callee));
 	for (auto id : args)
 		call->add_id(id);
 	impl.add(call);
