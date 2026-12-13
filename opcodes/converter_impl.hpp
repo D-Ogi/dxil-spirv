@@ -503,7 +503,8 @@ struct Converter::Impl
 
 	llvm::MDNode *entry_point_meta = nullptr;
 	bool emit_resources_global_mapping();
-	bool emit_resources_global_mapping(DXIL::ResourceType type, const llvm::MDNode *node, unsigned index_offset = 0);
+	bool emit_resources_global_mapping(DXIL::ResourceType type, const llvm::MDNode *node,
+	                                   unsigned index_offset = 0, bool is_primary = true);
 	bool emit_resources();
 	bool emit_global_heaps();
 	bool emit_descriptor_heap_introspection_buffer();

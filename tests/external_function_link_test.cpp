@@ -254,6 +254,8 @@ static void run_tests()
 	dxil_spv_parsed_blob b_reporthit_helper = nullptr;
 	dxil_spv_parsed_blob b_cycle_a = nullptr;
 	dxil_spv_parsed_blob b_cycle_b = nullptr;
+	dxil_spv_parsed_blob b_ch_uniform_caller = nullptr;
+	dxil_spv_parsed_blob b_ch_uniform_helper = nullptr;
 
 	check("parse_caller_hlk", dxil_spv_parse_dxil_blob(lib_caller_hlk_dxil, sizeof(lib_caller_hlk_dxil), &b_caller_hlk) == DXIL_SPV_SUCCESS);
 	check("parse_helpers_hlk", dxil_spv_parse_dxil_blob(lib_helpers_hlk_dxil, sizeof(lib_helpers_hlk_dxil), &b_helpers_hlk) == DXIL_SPV_SUCCESS);
@@ -273,6 +275,8 @@ static void run_tests()
 	check("parse_reporthit_helper", dxil_spv_parse_dxil_blob(lib_reporthit_helper_dxil, sizeof(lib_reporthit_helper_dxil), &b_reporthit_helper) == DXIL_SPV_SUCCESS);
 	check("parse_cycle_a", dxil_spv_parse_dxil_blob(lib_cycle_a_dxil, sizeof(lib_cycle_a_dxil), &b_cycle_a) == DXIL_SPV_SUCCESS);
 	check("parse_cycle_b", dxil_spv_parse_dxil_blob(lib_cycle_b_dxil, sizeof(lib_cycle_b_dxil), &b_cycle_b) == DXIL_SPV_SUCCESS);
+	check("parse_ch_uniform_caller", dxil_spv_parse_dxil_blob(dxil_fixture_createhandle_uniform_caller, sizeof(dxil_fixture_createhandle_uniform_caller), &b_ch_uniform_caller) == DXIL_SPV_SUCCESS);
+	check("parse_ch_uniform_helper", dxil_spv_parse_dxil_blob(dxil_fixture_createhandle_uniform_helper, sizeof(dxil_fixture_createhandle_uniform_helper), &b_ch_uniform_helper) == DXIL_SPV_SUCCESS);
 
 	/* 1. Enumeration & fast-path entry_has_external_calls */
 	unsigned num_funcs = 0;
@@ -416,6 +420,16 @@ static void run_tests()
 		check("error_mutual_recursion_cycle", compile_entry("err_cycle", b_cycle_a, "rgs_cycle", cyc, false));
 	}
 
+	/* 10. Regression (MUST-FIX #1): external CreateHandle with local SRV/CBV range_id
+	 *     exceeding primary module's resource count + WaveReadLaneFirst uniform check */
+	{
+		std::string m_ch = find_defined_mangled(b_ch_uniform_helper, "cs_createhandle_uniform");
+		check("ch_uniform_name_found", !m_ch.empty());
+		dxil_spv_external_function ext_ch = { b_ch_uniform_helper, m_ch.c_str(), nullptr, "EvalCreateHandleUniform" };
+		check("external_createhandle_uniform_readonly_offset",
+		      compile_entry("ext_ch_uniform", b_ch_uniform_caller, "ms_createhandle_uniform", { ext_ch }, true));
+	}
+
 	dxil_spv_parsed_blob_free(b_caller_hlk);
 	dxil_spv_parsed_blob_free(b_helpers_hlk);
 	dxil_spv_parsed_blob_free(b_helpers_hlk_dup);
@@ -434,6 +448,8 @@ static void run_tests()
 	dxil_spv_parsed_blob_free(b_reporthit_helper);
 	dxil_spv_parsed_blob_free(b_cycle_a);
 	dxil_spv_parsed_blob_free(b_cycle_b);
+	dxil_spv_parsed_blob_free(b_ch_uniform_caller);
+	dxil_spv_parsed_blob_free(b_ch_uniform_helper);
 
 	dxil_spv_end_thread_allocator_context();
 }

@@ -3227,7 +3227,8 @@ bool emit_call_instruction(Converter::Impl &impl, const llvm::CallInst &inst)
 			// and it would not be possible to implement aliasing model with temporary copies like these.
 			// For non-function pointers, we skip the check. It's unclear if this ever comes up in practice,
 			// but assume it's fine to YOLO it until we see evidence of breakage in the wild.
-			const llvm::Argument *callee_arg = callee->getArg(i);
+			const llvm::Argument *callee_arg =
+			    i < callee->getFunctionType()->getNumParams() ? callee->getArg(i) : nullptr;
 			if (!callee_arg || !callee_arg->hasNoAliasAttr())
 			{
 				LOGE("Function calls with pointers must use noalias attribute.\n");

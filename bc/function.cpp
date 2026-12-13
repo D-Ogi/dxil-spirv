@@ -142,7 +142,7 @@ IteratorAdaptor<const Argument, Vector<Argument *>::const_iterator> Function::ar
 
 const Argument *Function::getArg(unsigned index) const
 {
-	return arguments[index];
+	return index < arguments.size() ? arguments[index] : nullptr;
 }
 
 BasicBlock::BasicBlock(LLVMContext &context_)

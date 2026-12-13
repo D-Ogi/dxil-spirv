@@ -946,7 +946,7 @@ void Converter::Impl::register_resource_meta_reference(const llvm::MDOperand &op
 }
 
 bool Converter::Impl::emit_resources_global_mapping(DXIL::ResourceType type, const llvm::MDNode *node,
-                                                    unsigned index_offset)
+                                                    unsigned index_offset, bool is_primary)
 {
 	unsigned num_resources = node->getNumOperands();
 	for (unsigned i = 0; i < num_resources; i++)
@@ -954,7 +954,7 @@ bool Converter::Impl::emit_resources_global_mapping(DXIL::ResourceType type, con
 		auto *resource = llvm::cast<llvm::MDNode>(node->getOperand(i));
 		unsigned index = index_offset + get_constant_metadata(resource, 0);
 
-		if (type == DXIL::ResourceType::UAV && index_offset == 0)
+		if (type == DXIL::ResourceType::UAV && is_primary)
 		{
 			unsigned bind_space = get_constant_metadata(resource, 3);
 			unsigned bind_register = get_constant_metadata(resource, 4);
@@ -1016,7 +1016,9 @@ bool Converter::Impl::register_module_resource_table(const llvm::Module *mod)
 				unified_resource_md[r][unified_index] = entry;
 			}
 
-			if (!emit_resources_global_mapping(static_cast<DXIL::ResourceType>(r), entries, table.index_offset[r]))
+			bool is_primary = (mod == &bitcode_parser.get_module());
+			if (!emit_resources_global_mapping(static_cast<DXIL::ResourceType>(r), entries,
+			                                   table.index_offset[r], is_primary))
 				return false;
 		}
 	}
@@ -9095,6 +9097,12 @@ bool Converter::Impl::types_compatible(const llvm::Type *a, const llvm::Type *b,
 
 	case llvm::Type::TypeID::StructTyID:
 	{
+		auto is_hit_object = [](const llvm::Type *t) {
+			auto *st = llvm::cast<llvm::StructType>(t);
+			return st->hasName() && st->getName() == "dx.types.HitObject";
+		};
+		if (is_hit_object(a) != is_hit_object(b))
+			return false;
 		unsigned n = a->getStructNumElements();
 		if (n != b->getStructNumElements())
 			return false;

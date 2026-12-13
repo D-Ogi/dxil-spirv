@@ -3381,7 +3381,8 @@ bool resource_handle_is_uniform_readonly_descriptor(Converter::Impl &impl, const
 			return false;
 
 		resource_type = static_cast<DXIL::ResourceType>(resource_type_operand);
-		reference = &get_resource_reference(impl, resource_type, instruction, resource_range);
+		unsigned unified_index = impl.map_local_resource_index(resource_type, resource_range);
+		reference = &get_resource_reference(impl, resource_type, instruction, unified_index);
 	}
 	else if (value_is_dx_op_instrinsic(value, DXIL::Op::CreateHandleForLib))
 	{
