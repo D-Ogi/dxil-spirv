@@ -773,59 +773,118 @@ spv::Id SPIRVModule::Impl::build_wave_multi_prefix_count_bits(SPIRVModule &modul
 
 spv::Id SPIRVModule::Impl::build_wave_active_all_equal_masked(SPIRVModule &module, spv::Id type_id)
 {
-	// TODO: Add support of vectorized all equal
-	// FIXME: This function likely needs to be rewritten.
-	// It's currently not used and has bitrotted.
-
 	for (auto &calls : wave_active_all_equal_masked_ids)
 		if (calls.first == type_id)
 			return calls.second;
 
+	builder.addCapability(spv::CapabilityGroupNonUniform);
 	builder.addCapability(spv::CapabilityGroupNonUniformVote);
+	builder.addCapability(spv::CapabilityGroupNonUniformBallot);
+	builder.addCapability(spv::CapabilityGroupNonUniformShuffle);
+
 	auto *current_build_point = builder.getBuildPoint();
 	spv::Block *entry = nullptr;
 	spv::Id bool_type = builder.makeBoolType();
+	spv::Id uint_type = builder.makeUintType(32);
+	spv::Id uvec4_type = builder.makeVectorType(uint_type, 4);
+	spv::Id scope_subgroup = builder.makeUintConstant(spv::ScopeSubgroup);
+
 	auto *func = builder.makeFunctionEntry(spv::NoPrecision, bool_type,
 	                                       "WaveActiveAllEqual",
 	                                       { type_id, bool_type }, {}, &entry);
-
-	auto *is_helper_block = func->newBlock(builder.getUniqueId());
-	auto *is_active_block = func->newBlock(builder.getUniqueId());
-	auto *merge_block = func->newBlock(builder.getUniqueId());
-	spv::Id equal_id, undef_id;
-
 	builder.setBuildPoint(entry);
 
-	builder.createSelectionMerge(merge_block, 0);
-	builder.createConditionalBranch(func->getParamId(1), is_helper_block, is_active_block);
+	spv::Id val_id = func->getParamId(0);
+	spv::Id is_helper_id = func->getParamId(1);
 
+	// Branchless, undef-free helper-lane masking:
+	// Broadcast the value from the lowest active non-helper lane (falling back to the lane's own
+	// SubgroupLocalInvocationId when all lanes are helpers so Shuffle is always well-defined),
+	// compare per-lane, mask helper lanes to true, and reduce with OpGroupNonUniformAll.
+	auto is_active = std::make_unique<spv::Instruction>(
+		builder.getUniqueId(), bool_type, spv::OpLogicalNot);
+	is_active->addIdOperand(is_helper_id);
+
+	auto ballot = std::make_unique<spv::Instruction>(
+		builder.getUniqueId(), uvec4_type, spv::OpGroupNonUniformBallot);
+	ballot->addIdOperand(scope_subgroup);
+	ballot->addIdOperand(is_active->getResultId());
+
+	auto first_id = std::make_unique<spv::Instruction>(
+		builder.getUniqueId(), uint_type, spv::OpGroupNonUniformBallotFindLSB);
+	first_id->addIdOperand(scope_subgroup);
+	first_id->addIdOperand(ballot->getResultId());
+
+	auto has_real = std::make_unique<spv::Instruction>(
+		builder.getUniqueId(), bool_type, spv::OpGroupNonUniformAny);
+	has_real->addIdOperand(scope_subgroup);
+	has_real->addIdOperand(is_active->getResultId());
+
+	auto local_id = std::make_unique<spv::Instruction>(
+		builder.getUniqueId(), uint_type, spv::OpLoad);
+	local_id->addIdOperand(get_builtin_shader_input(spv::BuiltInSubgroupLocalInvocationId));
+
+	auto safe_id = std::make_unique<spv::Instruction>(
+		builder.getUniqueId(), uint_type, spv::OpSelect);
+	safe_id->addIdOperand(has_real->getResultId());
+	safe_id->addIdOperand(first_id->getResultId());
+	safe_id->addIdOperand(local_id->getResultId());
+
+	auto first_val = std::make_unique<spv::Instruction>(
+		builder.getUniqueId(), type_id, spv::OpGroupNonUniformShuffle);
+	first_val->addIdOperand(scope_subgroup);
+	first_val->addIdOperand(val_id);
+	first_val->addIdOperand(safe_id->getResultId());
+
+	spv::Op type_class = builder.getTypeClass(type_id);
+	bool is_vec = (type_class == spv::OpTypeVector);
+	spv::Op scalar_class = is_vec ? builder.getTypeClass(builder.getScalarTypeId(type_id)) : type_class;
+
+	spv::Op cmp_op = spv::OpIEqual;
+	if (scalar_class == spv::OpTypeFloat)
+		cmp_op = spv::OpFOrdEqual;
+	else if (scalar_class == spv::OpTypeBool)
+		cmp_op = spv::OpLogicalEqual;
+
+	spv::Id cmp_type = is_vec ? builder.makeVectorType(bool_type, builder.getNumTypeComponents(type_id)) : bool_type;
+	auto eq = std::make_unique<spv::Instruction>(builder.getUniqueId(), cmp_type, cmp_op);
+	eq->addIdOperand(val_id);
+	eq->addIdOperand(first_val->getResultId());
+
+	spv::Id eq_scalar_id = eq->getResultId();
+	std::unique_ptr<spv::Instruction> eq_all;
+	if (is_vec)
 	{
-		builder.setBuildPoint(is_helper_block);
-		// Assist in scalar promotion, if we set something concrete, we will force VGPR.
-		undef_id = builder.createUndefinedConstant(bool_type);
-		builder.createBranch(merge_block);
+		eq_all = std::make_unique<spv::Instruction>(builder.getUniqueId(), bool_type, spv::OpAll);
+		eq_all->addIdOperand(eq_scalar_id);
+		eq_scalar_id = eq_all->getResultId();
 	}
 
-	{
-		builder.setBuildPoint(is_active_block);
-		auto all_equal = std::make_unique<spv::Instruction>(builder.getUniqueId(), bool_type, spv::OpGroupNonUniformAllEqual);
-		all_equal->addIdOperand(builder.makeUintConstant(spv::ScopeSubgroup));
-		all_equal->addIdOperand(func->getParamId(0));
-		equal_id = all_equal->getResultId();
-		add_instruction(is_active_block, std::move(all_equal));
-		builder.createBranch(merge_block);
-	}
+	auto lane_ok = std::make_unique<spv::Instruction>(
+		builder.getUniqueId(), bool_type, spv::OpLogicalOr);
+	lane_ok->addIdOperand(eq_scalar_id);
+	lane_ok->addIdOperand(is_helper_id);
 
-	builder.setBuildPoint(merge_block);
-	auto phi = std::make_unique<spv::Instruction>(builder.getUniqueId(), bool_type, spv::OpPhi);
-	phi->addIdOperand(equal_id);
-	phi->addIdOperand(is_active_block->getId());
-	phi->addIdOperand(undef_id);
-	phi->addIdOperand(is_helper_block->getId());
-	equal_id = phi->getResultId();
-	add_instruction(merge_block, std::move(phi));
+	auto result = std::make_unique<spv::Instruction>(
+		builder.getUniqueId(), bool_type, spv::OpGroupNonUniformAll);
+	result->addIdOperand(scope_subgroup);
+	result->addIdOperand(lane_ok->getResultId());
+	spv::Id result_id = result->getResultId();
 
-	builder.makeReturnValue(equal_id);
+	add_instruction(entry, std::move(is_active));
+	add_instruction(entry, std::move(ballot));
+	add_instruction(entry, std::move(first_id));
+	add_instruction(entry, std::move(has_real));
+	add_instruction(entry, std::move(local_id));
+	add_instruction(entry, std::move(safe_id));
+	add_instruction(entry, std::move(first_val));
+	add_instruction(entry, std::move(eq));
+	if (eq_all)
+		add_instruction(entry, std::move(eq_all));
+	add_instruction(entry, std::move(lane_ok));
+	add_instruction(entry, std::move(result));
+
+	builder.makeReturnValue(result_id);
 	builder.setBuildPoint(current_build_point);
 	wave_active_all_equal_masked_ids.emplace_back(type_id, func->getId());
 	return func->getId();

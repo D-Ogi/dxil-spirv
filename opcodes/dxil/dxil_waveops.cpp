@@ -121,28 +121,51 @@ bool emit_wave_builtin_instruction(spv::BuiltIn builtin, Converter::Impl &impl, 
 
 bool emit_wave_boolean_instruction(spv::Op opcode, Converter::Impl &impl, const llvm::CallInst *instruction)
 {
-	// Given how ReadFirstLane is questionable w.r.t undef, be defensive here for now.
-#if 0
+	auto &builder = impl.builder();
+	bool is_vector = instruction->getOperand(1)->getType()->getTypeID() == llvm::Type::TypeID::VectorTyID;
+
 	if (opcode == spv::OpGroupNonUniformAllEqual && wave_op_needs_helper_lane_masking(impl))
 	{
-		auto *is_helper_lane = impl.allocate(spv::OpIsHelperInvocationEXT, impl.builder().makeBoolType());
+		auto *is_helper_lane = impl.allocate(spv::OpIsHelperInvocationEXT, builder.makeBoolType());
 		impl.add(is_helper_lane);
 
-		spv::Id call_id = impl.spirv_module.get_helper_call_id(
-		    HelperCall::WaveActiveAllEqualMasked, impl.get_type_id(instruction->getOperand(1)->getType()));
-		auto *op = impl.allocate(spv::OpFunctionCall, instruction);
-		op->add_id(call_id);
-		op->add_id(impl.get_id_for_value(instruction->getOperand(1)));
-		op->add_id(is_helper_lane->id);
+		if (is_vector)
+		{
+			unsigned num_components = instruction->getOperand(1)->getType()->getVectorNumElements();
+			spv::Id scalar_type_id = impl.get_type_id(instruction->getOperand(1)->getType()->getScalarType());
+			spv::Id call_id = impl.spirv_module.get_helper_call_id(
+			    HelperCall::WaveActiveAllEqualMasked, scalar_type_id);
+			spv::Id vec_val = impl.get_id_for_value(instruction->getOperand(1));
+			auto *combine = impl.allocate(spv::OpCompositeConstruct, instruction);
+			for (unsigned i = 0; i < num_components; i++)
+			{
+				auto *extract = impl.allocate(spv::OpCompositeExtract, scalar_type_id);
+				extract->add_id(vec_val);
+				extract->add_literal(i);
+				impl.add(extract);
 
-		impl.add(op);
+				auto *op = impl.allocate(spv::OpFunctionCall, builder.makeBoolType());
+				op->add_id(call_id);
+				op->add_id(extract->id);
+				op->add_id(is_helper_lane->id);
+				impl.add(op);
+				combine->add_id(op->id);
+			}
+			impl.add(combine);
+		}
+		else
+		{
+			spv::Id call_id = impl.spirv_module.get_helper_call_id(
+			    HelperCall::WaveActiveAllEqualMasked, impl.get_type_id(instruction->getOperand(1)->getType()));
+			auto *op = impl.allocate(spv::OpFunctionCall, instruction);
+			op->add_id(call_id);
+			op->add_id(impl.get_id_for_value(instruction->getOperand(1)));
+			op->add_id(is_helper_lane->id);
+			impl.add(op);
+		}
 		return true;
 	}
-#endif
 
-	auto &builder = impl.builder();
-
-	bool is_vector = instruction->getOperand(1)->getType()->getTypeID() == llvm::Type::TypeID::VectorTyID;
 	Operation *op = nullptr;
 
 	if (!is_vector)

@@ -131,4 +131,11 @@ if not meson.is_subproject()
     dependencies : [ dxil_spirv_dep ],
     override_options : [ 'cpp_std=' + dxil_spirv_cpp_std ])
   test('external-function-link', external_function_link_test, timeout : 60)
+
+  wave_active_all_equal_test = executable('wave_active_all_equal_test',
+    'tests/wave_active_all_equal_test.cpp',
+    include_directories : [ dxil_spirv_include_dirs ],
+    dependencies : [ dxil_spirv_dep ],
+    override_options : [ 'cpp_std=' + dxil_spirv_cpp_std ])
+  test('wave-active-all-equal', wave_active_all_equal_test, timeout : 60)
 endif

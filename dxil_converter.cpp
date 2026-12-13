@@ -8463,16 +8463,16 @@ void Converter::Impl::emit_execution_modes_post_code_generation()
 			b.addExecutionMode(spirv_module.get_entry_function(), spv::ExecutionModeSignedZeroInfNanPreserve, 64);
 	}
 
-	// Opt into quad derivatives and maximal reconvergence for fragment shaders using
-	// QuadAll/QuadAny intrinsics to get meaningful behaviour for quad-uniform control
-	// flow, other quad ops are ignored for now.
+	// Opt into full quads for fragment shaders using [WaveOpsIncludeHelperLanes] or
+	// QuadAll/QuadAny intrinsics (and quad derivatives for the latter).
 	if (options.supports_quad_control && execution_model == spv::ExecutionModelFragment &&
-	    execution_mode_meta.needs_quad_derivatives)
+	    (execution_mode_meta.needs_quad_derivatives || execution_mode_meta.waveops_include_helper_lanes))
 	{
 		b.addExtension("SPV_KHR_quad_control");
 		b.addCapability(spv::CapabilityQuadControlKHR);
 		b.addExecutionMode(spirv_module.get_entry_function(), spv::ExecutionModeRequireFullQuadsKHR);
-		b.addExecutionMode(spirv_module.get_entry_function(), spv::ExecutionModeQuadDerivativesKHR);
+		if (execution_mode_meta.needs_quad_derivatives)
+			b.addExecutionMode(spirv_module.get_entry_function(), spv::ExecutionModeQuadDerivativesKHR);
 	}
 
 	if (options.supports_maximal_reconvergence &&
