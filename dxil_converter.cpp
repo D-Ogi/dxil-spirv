@@ -8890,6 +8890,13 @@ Converter::Impl::build_hull_main(const Vector<llvm::BasicBlock *> &visit_order,
 		patch_block->ir.terminator.type = Terminator::Type::Branch;
 		patch_block->ir.terminator.direct_block = merge_block;
 
+		if (subroutine_call_depth_var_id)
+		{
+			auto *reset_op = allocate(spv::OpStore);
+			reset_op->add_ids({ subroutine_call_depth_var_id, builder().makeUintConstant(0) });
+			patch_block->ir.operations.push_back(reset_op);
+		}
+
 		call_op = allocate(spv::OpFunctionCall, builder().makeVoidType());
 		call_op->add_id(patch_func->getId());
 		patch_block->ir.operations.push_back(call_op);
@@ -8900,6 +8907,13 @@ Converter::Impl::build_hull_main(const Vector<llvm::BasicBlock *> &visit_order,
 	}
 	else
 	{
+		if (subroutine_call_depth_var_id)
+		{
+			auto *reset_op = allocate(spv::OpStore);
+			reset_op->add_ids({ subroutine_call_depth_var_id, builder().makeUintConstant(0) });
+			entry->ir.operations.push_back(reset_op);
+		}
+
 		call_op = allocate(spv::OpFunctionCall, builder().makeVoidType());
 		call_op->add_id(patch_func->getId());
 		entry->ir.operations.push_back(call_op);
@@ -9307,11 +9321,183 @@ bool Converter::Impl::gather_function_dependencies(llvm::Function *caller, Vecto
 	return true;
 }
 
+bool Converter::Impl::is_eligible_dxilconv_subroutine(const llvm::Function *leaf_func,
+                                                      const llvm::Function *entry_func)
+{
+	if (execution_model_lib_target || !leaf_func)
+		return false;
+
+	if (leaf_func == entry_func || leaf_func == execution_mode_meta.patch_constant_function)
+		return false;
+
+	if (leaf_func->empty())
+		return false;
+
+	auto &primary_module = bitcode_parser.get_module();
+	if (get_function_module(leaf_func) != &primary_module)
+		return false;
+
+#ifdef HAVE_LLVMBC
+	if (leaf_func->get_structured_control_flow())
+		return false;
+#endif
+
+	const auto *fn_type = leaf_func->getFunctionType();
+	if (!fn_type || fn_type->getNumParams() != 0 ||
+	    fn_type->getReturnType()->getTypeID() != llvm::Type::TypeID::VoidTyID)
+		return false;
+
+	if (module_is_dxilconv(primary_module))
+		return true;
+
+	String name = get_function_name(leaf_func);
+	return strncmp(name.c_str(), "dx.label.", 9) == 0 ||
+	       strncmp(name.c_str(), "dx.fb.", 6) == 0;
+}
+
+uint32_t Converter::Impl::compute_dxilconv_subroutine_depth_dfs(
+    const llvm::Function *caller,
+    const llvm::Function *entry_func,
+    UnorderedMap<const llvm::Function *, uint32_t> &memo,
+    UnorderedSet<const llvm::Function *> &in_stack)
+{
+	if (!caller || caller->empty())
+		return 0;
+
+	auto memo_itr = memo.find(caller);
+	if (memo_itr != memo.end())
+		return memo_itr->second;
+
+	if (!in_stack.insert(caller).second)
+		return DXBCSubroutineNestingLimit + 1;
+
+	uint32_t max_depth = 0;
+	for (auto &bb : *caller)
+	{
+		for (auto &inst : bb)
+		{
+			const auto *call_inst = llvm::dyn_cast<llvm::CallInst>(&inst);
+			if (!call_inst)
+				continue;
+
+			auto *fn = call_inst->getCalledFunction();
+			if (!fn)
+				continue;
+			if (strncmp(fn->getName().data(), "dx.op.", 6) == 0 ||
+			    strncmp(fn->getName().data(), "llvm.", 5) == 0)
+				continue;
+
+			llvm::Function *resolved = resolve_callee_function(fn);
+			if (!resolved || resolved->empty())
+				continue;
+
+			bool resolved_eligible = is_eligible_dxilconv_subroutine(resolved, entry_func);
+			uint32_t candidate = compute_dxilconv_subroutine_depth_dfs(resolved, entry_func, memo, in_stack);
+			if (resolved_eligible && candidate <= DXBCSubroutineNestingLimit)
+				candidate += 1;
+			if (candidate > max_depth)
+				max_depth = candidate;
+		}
+	}
+
+	in_stack.erase(caller);
+	memo[caller] = max_depth;
+	return max_depth;
+}
+
+uint32_t Converter::Impl::compute_max_dxilconv_subroutine_depth(const llvm::Function *entry_func,
+                                                                const Vector<llvm::Function *> &callees)
+{
+	if (execution_model_lib_target)
+		return 0;
+
+	bool has_eligible = false;
+	for (auto *leaf_func : callees)
+	{
+		if (is_eligible_dxilconv_subroutine(leaf_func, entry_func))
+		{
+			has_eligible = true;
+			break;
+		}
+	}
+	if (!has_eligible)
+		return 0;
+
+	UnorderedMap<const llvm::Function *, uint32_t> memo;
+	UnorderedSet<const llvm::Function *> in_stack;
+	uint32_t max_depth = 0;
+
+	if (entry_func)
+	{
+		uint32_t d = compute_dxilconv_subroutine_depth_dfs(entry_func, entry_func, memo, in_stack);
+		if (d > max_depth)
+			max_depth = d;
+	}
+	if (execution_mode_meta.patch_constant_function)
+	{
+		uint32_t d = compute_dxilconv_subroutine_depth_dfs(
+		    execution_mode_meta.patch_constant_function, entry_func, memo, in_stack);
+		if (d > max_depth)
+			max_depth = d;
+	}
+
+	return max_depth;
+}
+
+void Converter::Impl::build_dxilconv_subroutine_guard(CFGNodePool &pool, CFGNode *&out_guard_node,
+                                                      CFGNode *&out_inc_node, spv::Id &out_saved_depth_id)
+{
+	spv::Id u32_type = builder().makeUintType(32);
+	spv::Id bool_type = builder().makeBoolType();
+
+	auto *guard_node = pool.create_node();
+	guard_node->name = "dxbc_call_guard";
+	auto *overflow_ret_node = pool.create_node();
+	overflow_ret_node->name = "dxbc_call_overflow";
+	auto *inc_node = pool.create_node();
+	inc_node->name = "dxbc_call_enter";
+
+	auto *load_op = allocate(spv::OpLoad, u32_type);
+	load_op->add_id(subroutine_call_depth_var_id);
+	guard_node->ir.operations.push_back(load_op);
+
+	auto *cmp_op = allocate(spv::OpUGreaterThanEqual, bool_type);
+	cmp_op->add_ids({ load_op->id, builder().makeUintConstant(DXBCSubroutineNestingLimit) });
+	guard_node->ir.operations.push_back(cmp_op);
+
+	guard_node->ir.terminator.type = Terminator::Type::Condition;
+	guard_node->ir.terminator.conditional_id = cmp_op->id;
+	guard_node->ir.terminator.true_block = overflow_ret_node;
+	guard_node->ir.terminator.false_block = inc_node;
+	guard_node->add_branch(overflow_ret_node);
+	guard_node->add_branch(inc_node);
+
+	overflow_ret_node->ir.terminator.type = Terminator::Type::Return;
+
+	auto *add_op = allocate(spv::OpIAdd, u32_type);
+	add_op->add_ids({ load_op->id, builder().makeUintConstant(1) });
+	inc_node->ir.operations.push_back(add_op);
+
+	auto *store_op = allocate(spv::OpStore);
+	store_op->add_ids({ subroutine_call_depth_var_id, add_op->id });
+	inc_node->ir.operations.push_back(store_op);
+
+	out_guard_node = guard_node;
+	out_inc_node = inc_node;
+	out_saved_depth_id = load_op->id;
+}
+
 bool Converter::Impl::build_callee_functions(CFGNodePool &pool,
                                              const Vector<llvm::Function *> &callees,
                                              Vector<ConvertedFunction::Function> &leaves)
 {
 	llvm::Function *func = get_entry_point_function(entry_point_meta);
+
+	if (compute_max_dxilconv_subroutine_depth(func, callees) > DXBCSubroutineNestingLimit)
+	{
+		subroutine_call_depth_var_id = create_variable_with_initializer(
+		    spv::StorageClassPrivate, builder().makeUintType(32), builder().makeUintConstant(0), "dxbc_call_depth");
+	}
 
 	for (auto *leaf_func : callees)
 	{
@@ -9369,10 +9555,26 @@ bool Converter::Impl::build_callee_functions(CFGNodePool &pool,
 
 		auto visit_order = build_function_bb_visit_order_and_register(leaf_func, pool);
 
+		bool guard_subroutine = subroutine_call_depth_var_id != 0 &&
+		                        is_eligible_dxilconv_subroutine(leaf_func, func);
+		CFGNode *guard_node = nullptr;
+		CFGNode *inc_node = nullptr;
+		if (guard_subroutine)
+			build_dxilconv_subroutine_guard(pool, guard_node, inc_node, active_subroutine_saved_depth_id);
+
 		builder().setBuildPoint(spv_entry);
 		auto *entry = convert_function(visit_order, false);
+		active_subroutine_saved_depth_id = 0;
 		if (!entry)
 			return false;
+
+		if (guard_subroutine)
+		{
+			inc_node->ir.terminator.type = Terminator::Type::Branch;
+			inc_node->ir.terminator.direct_block = entry;
+			inc_node->add_branch(entry);
+			entry = guard_node;
+		}
 
 		bool leaf_is_structured = false;
 #ifdef HAVE_LLVMBC
@@ -9565,6 +9767,12 @@ CFGNode *Converter::Impl::convert_function(const Vector<llvm::BasicBlock *> &vis
 		}
 		else if (auto *inst = llvm::dyn_cast<llvm::ReturnInst>(instruction))
 		{
+			if (active_subroutine_saved_depth_id)
+			{
+				auto *store_op = allocate(spv::OpStore);
+				store_op->add_ids({ subroutine_call_depth_var_id, active_subroutine_saved_depth_id });
+				node->ir.operations.push_back(store_op);
+			}
 			node->ir.terminator.type = Terminator::Type::Return;
 			if (inst->getReturnValue())
 				node->ir.terminator.return_value = get_id_for_value(inst->getReturnValue());

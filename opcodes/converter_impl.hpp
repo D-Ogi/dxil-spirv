@@ -344,6 +344,21 @@ struct Converter::Impl
 	                                  UnorderedSet<llvm::Function *> &visiting);
 	bool build_callee_functions(CFGNodePool &pool, const Vector<llvm::Function *> &callees,
 	                            Vector<ConvertedFunction::Function> &leaves);
+
+	static constexpr uint32_t DXBCSubroutineNestingLimit = 32;
+	spv::Id subroutine_call_depth_var_id = 0;
+	spv::Id active_subroutine_saved_depth_id = 0;
+
+	bool is_eligible_dxilconv_subroutine(const llvm::Function *leaf_func,
+	                                     const llvm::Function *entry_func);
+	uint32_t compute_dxilconv_subroutine_depth_dfs(const llvm::Function *caller,
+	                                               const llvm::Function *entry_func,
+	                                               UnorderedMap<const llvm::Function *, uint32_t> &memo,
+	                                               UnorderedSet<const llvm::Function *> &in_stack);
+	uint32_t compute_max_dxilconv_subroutine_depth(const llvm::Function *entry_func,
+	                                               const Vector<llvm::Function *> &callees);
+	void build_dxilconv_subroutine_guard(CFGNodePool &pool, CFGNode *&out_guard_node,
+	                                     CFGNode *&out_inc_node, spv::Id &out_saved_depth_id);
 	spv::Id get_id_for_value(const llvm::Value *value, unsigned forced_integer_width = 0);
 	spv::Id get_id_for_constant(const llvm::Constant *constant, unsigned forced_width);
 	spv::Id get_padded_constant_array(spv::Id padded_type_id, const llvm::Constant *constant);

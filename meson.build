@@ -138,4 +138,11 @@ if not meson.is_subproject()
     dependencies : [ dxil_spirv_dep ],
     override_options : [ 'cpp_std=' + dxil_spirv_cpp_std ])
   test('wave-active-all-equal', wave_active_all_equal_test, timeout : 60)
+
+  dxbc_subroutine_depth_test = executable('dxbc_subroutine_depth_test',
+    'tests/dxbc_subroutine_depth_test.cpp',
+    include_directories : [ dxil_spirv_include_dirs ],
+    dependencies : [ dxil_spirv_dep ],
+    override_options : [ 'cpp_std=' + dxil_spirv_cpp_std ])
+  test('dxbc-subroutine-depth', dxbc_subroutine_depth_test, timeout : 60)
 endif
