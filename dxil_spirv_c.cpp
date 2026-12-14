@@ -1685,6 +1685,28 @@ dxil_spv_result dxil_spv_converter_add_option(dxil_spv_converter converter, cons
 		break;
 	}
 
+	case DXIL_SPV_OPTION_DEBUG_BREAK_BEHAVIOR:
+	{
+		OptionDebugBreakBehavior helper;
+		auto *opt = reinterpret_cast<const dxil_spv_option_debug_break_behavior *>(option);
+		switch (opt->behavior)
+		{
+		case DXIL_SPV_DEBUG_BREAK_BEHAVIOR_DEFAULT:
+			helper.behavior = DebugBreakBehavior::Default;
+			break;
+		case DXIL_SPV_DEBUG_BREAK_BEHAVIOR_ALWAYS_BREAK:
+			helper.behavior = DebugBreakBehavior::AlwaysBreak;
+			break;
+		case DXIL_SPV_DEBUG_BREAK_BEHAVIOR_FORCE_NOP:
+			helper.behavior = DebugBreakBehavior::ForceNop;
+			break;
+		default:
+			return DXIL_SPV_ERROR_INVALID_ARGUMENT;
+		}
+		converter->options.emplace_back(duplicate(helper));
+		break;
+	}
+
 	case DXIL_SPV_OPTION_VIEW_INSTANCING:
 	{
 		OptionViewInstancing helper;

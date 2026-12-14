@@ -357,7 +357,9 @@ static bool value_is_statically_wave_uniform_recursive(Converter::Impl &impl, co
 	    value_is_dx_op_instrinsic(value, DXIL::Op::WaveReadLaneFirst) ||
 	    value_is_dx_op_instrinsic(value, DXIL::Op::AllocateRayQuery) ||
 	    value_is_dx_op_instrinsic(value, DXIL::Op::AllocateRayQuery2) ||
-	    value_is_dx_op_instrinsic(value, DXIL::Op::GroupId))
+	    value_is_dx_op_instrinsic(value, DXIL::Op::GroupId) ||
+	    value_is_dx_op_instrinsic(value, DXIL::Op::GetGroupWaveIndex) ||
+	    value_is_dx_op_instrinsic(value, DXIL::Op::GetGroupWaveCount))
 	{
 		accept_visit(value);
 		return true;

@@ -152,4 +152,11 @@ if not meson.is_subproject()
     dependencies : [ dxil_spirv_dep ],
     override_options : [ 'cpp_std=' + dxil_spirv_cpp_std ])
   test('view-instancing-patch-mesh', view_instancing_patch_mesh_test, timeout : 60)
+
+  sm610_baseline_test = executable('sm610_baseline_test',
+    'tests/sm610_baseline_test.cpp',
+    include_directories : [ dxil_spirv_include_dirs ],
+    dependencies : [ dxil_spirv_dep ],
+    override_options : [ 'cpp_std=' + dxil_spirv_cpp_std ])
+  test('sm610-baseline', sm610_baseline_test, timeout : 60)
 endif

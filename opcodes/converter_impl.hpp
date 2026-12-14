@@ -492,6 +492,7 @@ struct Converter::Impl
 		unsigned wave_size_min = 0;
 		unsigned wave_size_max = 0;
 		unsigned wave_size_preferred = 0;
+		unsigned group_shared_limit_bytes = 0;
 		unsigned heuristic_min_wave_size = 0;
 		unsigned heuristic_max_wave_size = 0;
 		bool declares_globallycoherent_uav = false;
@@ -877,6 +878,7 @@ struct Converter::Impl
 		bool rasterizer_sample_count_spec_constant = true;
 		bool sample_count_center_pattern_bit = false;
 		bool mirror_position_output_location = false;
+		DebugBreakBehavior debug_break_behavior = DebugBreakBehavior::Default;
 		Vector<unsigned> output_swizzles;
 		String shader_source_file;
 		String entry_point;

@@ -8055,6 +8055,12 @@ bool Converter::Impl::emit_execution_modes_thread_wave_properties(const llvm::MD
 		}
 	}
 
+	if (auto *group_shared_limit_node = get_shader_property_tag(entry_point_meta, DXIL::ShaderPropertyTag::GroupSharedLimit))
+	{
+		if (auto *const_meta = llvm::dyn_cast<llvm::ConstantAsMetadata>(*group_shared_limit_node))
+			execution_mode_meta.group_shared_limit_bytes = uint32_t(const_meta->getValue()->getUniqueInteger().getZExtValue());
+	}
+
 	unsigned threads[3];
 	for (unsigned dim = 0; dim < 3; dim++)
 		threads[dim] = get_constant_metadata(num_threads, dim);
@@ -11214,6 +11220,10 @@ void Converter::Impl::set_option(const OptionBase &cap)
 
 	case Option::MirrorPositionOutputLocation:
 		options.mirror_position_output_location = static_cast<const OptionMirrorPositionOutputLocation &>(cap).enabled;
+		break;
+
+	case Option::DebugBreakBehavior:
+		options.debug_break_behavior = static_cast<const OptionDebugBreakBehavior &>(cap).behavior;
 		break;
 
 	case Option::ViewInstancing:

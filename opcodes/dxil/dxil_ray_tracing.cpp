@@ -327,6 +327,63 @@ bool emit_ray_tracing_ray_flags_instruction(Converter::Impl &impl, const llvm::C
 	return emit_ray_tracing_load_uint(impl, inst, spv::BuiltInIncomingRayFlagsKHR);
 }
 
+static bool emit_triangle_positions_array_to_vec9(Converter::Impl &impl, const llvm::CallInst *inst,
+                                                  spv::Id positions_array_id)
+{
+	if (inst->getType()->getTypeID() != llvm::Type::TypeID::VectorTyID ||
+	    inst->getType()->getVectorNumElements() != 9 ||
+	    inst->getType()->getVectorElementType()->getTypeID() != llvm::Type::TypeID::FloatTyID)
+	{
+		LOGE("TriangleObjectPosition must return <9 x float>.\n");
+		return false;
+	}
+
+	auto &builder = impl.builder();
+	spv::Id float32 = builder.makeFloatType(32);
+
+	spv::Id components[9];
+	for (uint32_t v = 0; v < 3; v++)
+	{
+		for (uint32_t c = 0; c < 3; c++)
+		{
+			auto *extract = impl.allocate(spv::OpCompositeExtract, float32);
+			extract->add_id(positions_array_id);
+			extract->add_literal(v);
+			extract->add_literal(c);
+			impl.add(extract);
+			components[3 * v + c] = extract->id;
+		}
+	}
+
+	auto *construct = impl.allocate(spv::OpCompositeConstruct, inst);
+	for (uint32_t i = 0; i < 9; i++)
+		construct->add_id(components[i]);
+	impl.add(construct);
+	return true;
+}
+
+bool emit_ray_tracing_cluster_id_instruction(Converter::Impl &impl, const llvm::CallInst *inst)
+{
+	// Return CLUSTER_ID_INVALID (0xFFFFFFFF) when cluster acceleration structures are unavailable.
+	impl.rewrite_value(inst, impl.builder().makeUintConstant(0xffffffffu));
+	return true;
+}
+
+bool emit_ray_tracing_triangle_object_position_instruction(Converter::Impl &impl, const llvm::CallInst *inst)
+{
+	auto &builder = impl.builder();
+	spv::Id float32 = builder.makeFloatType(32);
+	spv::Id vec3float32 = builder.makeVectorType(float32, 3);
+	spv::Id array3vec3float32 = builder.makeArrayType(vec3float32, builder.makeUintConstant(3), 0);
+
+	spv::Id var_id = impl.spirv_module.get_builtin_shader_input(spv::BuiltInHitTriangleVertexPositionsKHR);
+	auto *positions = impl.allocate(spv::OpLoad, array3vec3float32);
+	positions->add_id(var_id);
+	impl.add(positions);
+
+	return emit_triangle_positions_array_to_vec9(impl, inst, positions->id);
+}
+
 bool emit_ray_tracing_hit_kind_instruction(Converter::Impl &impl, const llvm::CallInst *inst)
 {
 	return emit_ray_tracing_load_uint(impl, inst, spv::BuiltInHitKindKHR);
@@ -628,6 +685,29 @@ bool emit_ray_query_get_matrix_value_instruction(Converter::Impl &impl, const ll
 	extract_op->add_literal(row);
 	impl.add(extract_op);
 	return true;
+}
+
+bool emit_ray_query_triangle_object_position_instruction(Converter::Impl &impl, const llvm::CallInst *instruction,
+                                                         spv::RayQueryIntersection intersection)
+{
+	auto &builder = impl.builder();
+	spv::Id ray_object_id = 0;
+	if (!build_ray_query_object(impl, instruction->getOperand(1), ray_object_id))
+		return false;
+
+	builder.addExtension("SPV_KHR_ray_tracing_position_fetch");
+	builder.addCapability(spv::CapabilityRayQueryPositionFetchKHR);
+
+	spv::Id float32 = builder.makeFloatType(32);
+	spv::Id vec3float32 = builder.makeVectorType(float32, 3);
+	spv::Id array3vec3float32 = builder.makeArrayType(vec3float32, builder.makeUintConstant(3), 0);
+
+	auto *positions = impl.allocate(spv::OpRayQueryGetIntersectionTriangleVertexPositionsKHR, array3vec3float32);
+	positions->add_id(ray_object_id);
+	positions->add_id(builder.makeUintConstant(intersection));
+	impl.add(positions);
+
+	return emit_triangle_positions_array_to_vec9(impl, instruction, positions->id);
 }
 
 bool emit_ray_query_commit_non_opaque_triangle_instruction(Converter::Impl &impl, const llvm::CallInst *instruction)
@@ -1365,6 +1445,28 @@ bool emit_hit_object_attributes_instruction(Converter::Impl &impl, const llvm::C
     impl.add(store);
 
 	return true;
+}
+
+bool emit_hit_object_triangle_object_position_instruction(Converter::Impl &impl, const llvm::CallInst *instruction)
+{
+	auto &builder = impl.builder();
+
+	builder.addExtension("SPV_EXT_shader_invocation_reorder");
+	builder.addCapability(spv::CapabilityShaderInvocationReorderEXT);
+	builder.addExtension("SPV_KHR_ray_tracing_position_fetch");
+	builder.addCapability(spv::CapabilityRayTracingPositionFetchKHR);
+
+	spv::Id hit_object = consume_hit_object(impl, instruction);
+
+	spv::Id float32 = builder.makeFloatType(32);
+	spv::Id vec3float32 = builder.makeVectorType(float32, 3);
+	spv::Id array3vec3float32 = builder.makeArrayType(vec3float32, builder.makeUintConstant(3), 0);
+
+	auto *positions = impl.allocate(spv::OpHitObjectGetIntersectionTriangleVertexPositionsEXT, array3vec3float32);
+	positions->add_id(hit_object);
+	impl.add(positions);
+
+	return emit_triangle_positions_array_to_vec9(impl, instruction, positions->id);
 }
 
 }

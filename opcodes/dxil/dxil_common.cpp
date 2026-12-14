@@ -803,4 +803,16 @@ bool stage_supports_workgroups(Converter::Impl &impl)
 		return false;
 	}
 }
+
+bool emit_debug_break_instruction(Converter::Impl &, const llvm::CallInst *)
+{
+	// Treat DebugBreak as a no-op when runtime shader debugging is unavailable.
+	return true;
+}
+
+bool emit_is_debugging_enabled_instruction(Converter::Impl &impl, const llvm::CallInst *instruction)
+{
+	impl.rewrite_value(instruction, impl.builder().makeBoolConstant(false));
+	return true;
+}
 } // namespace dxil_spv

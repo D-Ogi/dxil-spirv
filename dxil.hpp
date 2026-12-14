@@ -551,9 +551,41 @@ enum class Op : unsigned
 	VectorReduceAnd = 309,
 	VectorReduceOr = 310,
 	FDot = 311,
+	GetGroupWaveIndex = 312,
+	GetGroupWaveCount = 313,
+	ClusterID = 314,
+	RayQuery_CandidateClusterID = 315,
+	RayQuery_CommittedClusterID = 316,
+	HitObject_ClusterID = 317,
+	TriangleObjectPosition = 318,
+	RayQuery_CandidateTriangleObjectPosition = 319,
+	RayQuery_CommittedTriangleObjectPosition = 320,
+	HitObject_TriangleObjectPosition = 321,
+	LinAlgMatrixMultiplyAccumulate = 322,
+	LinAlgFillMatrix = 323,
+	LinAlgCopyConvertMatrix = 324,
+	LinAlgMatrixLoadFromDescriptor = 325,
+	LinAlgMatrixLoadFromMemory = 326,
+	LinAlgMatrixLength = 327,
+	LinAlgMatrixGetCoordinate = 328,
+	LinAlgMatrixGetElement = 329,
+	LinAlgMatrixSetElement = 330,
+	LinAlgMatrixStoreToDescriptor = 331,
+	LinAlgMatrixStoreToMemory = 332,
+	LinAlgMatrixQueryAccumulatorLayout = 333,
+	LinAlgMatrixMultiply = 334,
+	LinAlgMatrixAccumulate = 335,
+	LinAlgMatVecMul = 336,
+	LinAlgMatVecMulAdd = 337,
+	LinAlgMatrixAccumulateToDescriptor = 338,
+	LinAlgMatrixAccumulateToMemory = 339,
+	LinAlgMatrixOuterProduct = 340,
+	LinAlgConvert = 341,
+	LinAlgVectorAccumulateToDescriptor = 342,
+	DebugBreak = 343,
+	IsDebuggingEnabled = 344,
 
-	// The first DXIL opcode that the converter does not know. SM 6.10 assigns 312-344
-	// (GetGroupWaveIndex to IsDebuggingEnabled). These opcodes are refused until they are implemented.
+	// The first DXIL opcode beyond DXIL 1.10 (Shader Model 6.10).
 	DxilOpCount,
 
 	// Internal extensions for where there is impedance mismatch.
@@ -648,7 +680,8 @@ enum class ShaderPropertyTag : uint8_t
 	NodeInputs = 20,
 	NodeOutputs = 21,
 	NodeMaxDispatchGrid = 22,
-	RangedWaveSize = 23
+	RangedWaveSize = 23,
+	GroupSharedLimit = 24
 };
 
 enum class GSStageOutTags : uint32_t
@@ -779,6 +812,8 @@ enum ShaderFlag
 	ShaderFlagAllResourcesBound = 1 << 8,
 	ShaderFlagNativeLowPrecision = 1 << 23
 };
+
+constexpr uint64_t ShaderFeatureInfo_LinearAlgebra = 0x200000000ULL;
 
 enum class WaveOpKind : uint8_t
 {

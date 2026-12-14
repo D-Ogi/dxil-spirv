@@ -91,4 +91,7 @@ unsigned access_mask_to_vecsize(unsigned mask);
 uint32_t log2i_floor(uint32_t value);
 
 bool stage_supports_workgroups(Converter::Impl &impl);
+
+bool emit_debug_break_instruction(Converter::Impl &impl, const llvm::CallInst *instruction);
+bool emit_is_debugging_enabled_instruction(Converter::Impl &impl, const llvm::CallInst *instruction);
 }

@@ -254,6 +254,8 @@ struct DXILDispatcher
 		OP(WaveIsFirstLane) = emit_wave_is_first_lane_instruction;
 		OP(WaveGetLaneCount) = emit_wave_builtin_dispatch<spv::BuiltInSubgroupSize>;
 		OP(WaveGetLaneIndex) = emit_wave_builtin_dispatch<spv::BuiltInSubgroupLocalInvocationId>;
+		OP(GetGroupWaveIndex) = emit_wave_builtin_dispatch<spv::BuiltInSubgroupId>;
+		OP(GetGroupWaveCount) = emit_wave_builtin_dispatch<spv::BuiltInNumSubgroups>;
 		OP(WaveAllTrue) = emit_wave_boolean_dispatch<spv::OpGroupNonUniformAll>;
 		OP(WaveAnyTrue) = emit_wave_boolean_dispatch<spv::OpGroupNonUniformAny>;
 		OP(WaveActiveAllEqual) = emit_wave_boolean_dispatch<spv::OpGroupNonUniformAllEqual>;
@@ -290,6 +292,8 @@ struct DXILDispatcher
 		OP(PrimitiveIndex) = emit_ray_tracing_primitive_index_instruction;
 		OP(RayFlags) = emit_ray_tracing_ray_flags_instruction;
 		OP(HitKind) = emit_ray_tracing_hit_kind_instruction;
+		OP(ClusterID) = emit_ray_tracing_cluster_id_instruction;
+		OP(TriangleObjectPosition) = emit_ray_tracing_triangle_object_position_instruction;
 		OP(ReportHit) = emit_ray_tracing_report_hit;
 		OP(AcceptHitAndEndSearch) = emit_ray_tracing_accept_hit_and_end_search;
 		OP(IgnoreHit) = emit_ray_tracing_ignore_hit;
@@ -325,6 +329,8 @@ struct DXILDispatcher
 		OP(HitObject_SetShaderTableIndex) = emit_hit_object_set_shader_table_index_instruction;
 		OP(HitObject_LoadLocalRootTableConstant) = emit_hit_object_load_local_root_table_constant_instruction;
 		OP(HitObject_Attributes) = emit_hit_object_attributes_instruction;
+		OP(HitObject_ClusterID) = emit_ray_tracing_cluster_id_instruction;
+		OP(HitObject_TriangleObjectPosition) = emit_hit_object_triangle_object_position_instruction;
 
 		// Ray query
 		OP(AllocateRayQuery) = emit_allocate_ray_query;
@@ -385,6 +391,10 @@ struct DXILDispatcher
 		OP(RayQuery_CandidateObjectToWorld3x4) =
 			emit_ray_query_get_matrix_value_instruction<spv::OpRayQueryGetIntersectionObjectToWorldKHR,
 				spv::RayQueryIntersectionRayQueryCandidateIntersectionKHR>;
+		OP(RayQuery_CandidateClusterID) = emit_ray_tracing_cluster_id_instruction;
+		OP(RayQuery_CandidateTriangleObjectPosition) =
+			emit_ray_query_triangle_object_position_instruction<
+				spv::RayQueryIntersectionRayQueryCandidateIntersectionKHR>;
 
 		// Getters (committed)
 		OP(RayQuery_CommittedRayT) =
@@ -423,6 +433,10 @@ struct DXILDispatcher
 		OP(RayQuery_CommittedObjectToWorld3x4) =
 			emit_ray_query_get_matrix_value_instruction<spv::OpRayQueryGetIntersectionObjectToWorldKHR,
 				spv::RayQueryIntersectionRayQueryCommittedIntersectionKHR>;
+		OP(RayQuery_CommittedClusterID) = emit_ray_tracing_cluster_id_instruction;
+		OP(RayQuery_CommittedTriangleObjectPosition) =
+			emit_ray_query_triangle_object_position_instruction<
+				spv::RayQueryIntersectionRayQueryCommittedIntersectionKHR>;
 		////////////
 
 		// dxil_mesh.cpp
@@ -450,6 +464,10 @@ struct DXILDispatcher
 		OP(AnnotateNodeRecordHandle) = emit_annotate_node_record_handle;
 		OP(NodeOutputIsValid) = emit_node_output_is_valid;
 		OP(GetRemainingRecursionLevels) = emit_get_remaining_recursion_levels;
+
+		// dxil_common.hpp (SM 6.10 debugging intrinsics)
+		OP(DebugBreak) = emit_debug_break_instruction;
+		OP(IsDebuggingEnabled) = emit_is_debugging_enabled_instruction;
 	}
 
 #undef OP
@@ -477,6 +495,12 @@ bool emit_dxil_instruction(Converter::Impl &impl, const llvm::CallInst *instruct
 
 	if (global_dispatcher.builder_lut[lut_index] == nullptr)
 	{
+		if (opcode >= uint32_t(DXIL::Op::LinAlgMatrixMultiplyAccumulate) &&
+		    opcode <= uint32_t(DXIL::Op::LinAlgVectorAccumulateToDescriptor))
+		{
+			LOGE("DXIL 1.10 Linear Algebra opcode %u is not implemented yet.\n", opcode);
+			return false;
+		}
 		LOGE("Unimplemented DXIL opcode %u\n", opcode);
 		return false;
 	}
@@ -539,6 +563,7 @@ bool dxil_instruction_has_side_effects(const llvm::CallInst *instruction)
 	case DXIL::Op::TextureStoreSample:
 	case DXIL::Op::HitObject_TraceRay:
 	case DXIL::Op::HitObject_SetShaderTableIndex:
+	case DXIL::Op::DebugBreak:
 		ret = true;
 		break;
 
@@ -1394,6 +1419,8 @@ bool analyze_dxil_instruction_primary_pass(Converter::Impl &impl, const llvm::Ca
 	case DXIL::Op::WaveIsFirstLane:
 	case DXIL::Op::WaveGetLaneIndex:
 	case DXIL::Op::WaveGetLaneCount:
+	case DXIL::Op::GetGroupWaveIndex:
+	case DXIL::Op::GetGroupWaveCount:
 	case DXIL::Op::WaveAnyTrue:
 	case DXIL::Op::WaveAllTrue:
 	case DXIL::Op::WaveActiveAllEqual:

@@ -298,6 +298,7 @@ enum class Option : uint32_t
 	GSPatchRing = 63,
 	SampleCountCenterPatternBit = 64,
 	MirrorPositionOutputLocation = 65,
+	DebugBreakBehavior = 66,
 	Count
 };
 
@@ -1041,6 +1042,23 @@ struct OptionMirrorPositionOutputLocation : OptionBase
 	}
 
 	bool enabled = false;
+};
+
+enum class DebugBreakBehavior : uint32_t
+{
+	Default = 0,
+	AlwaysBreak = 1,
+	ForceNop = 2
+};
+
+struct OptionDebugBreakBehavior : OptionBase
+{
+	OptionDebugBreakBehavior()
+	    : OptionBase(Option::DebugBreakBehavior)
+	{
+	}
+
+	DebugBreakBehavior behavior = DebugBreakBehavior::Default;
 };
 
 struct DescriptorTableEntry
