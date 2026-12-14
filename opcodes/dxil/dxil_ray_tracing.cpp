@@ -327,15 +327,15 @@ bool emit_ray_tracing_ray_flags_instruction(Converter::Impl &impl, const llvm::C
 	return emit_ray_tracing_load_uint(impl, inst, spv::BuiltInIncomingRayFlagsKHR);
 }
 
-static bool emit_triangle_positions_array_to_vec9(Converter::Impl &impl, const llvm::CallInst *inst,
-                                                  spv::Id positions_array_id)
+static spv::Id emit_triangle_positions_array_to_vec9(Converter::Impl &impl, const llvm::CallInst *inst,
+                                                     spv::Id positions_array_id, bool bind_to_instruction = true)
 {
 	if (inst->getType()->getTypeID() != llvm::Type::TypeID::VectorTyID ||
 	    inst->getType()->getVectorNumElements() != 9 ||
 	    inst->getType()->getVectorElementType()->getTypeID() != llvm::Type::TypeID::FloatTyID)
 	{
 		LOGE("TriangleObjectPosition must return <9 x float>.\n");
-		return false;
+		return 0;
 	}
 
 	auto &builder = impl.builder();
@@ -355,11 +355,13 @@ static bool emit_triangle_positions_array_to_vec9(Converter::Impl &impl, const l
 		}
 	}
 
-	auto *construct = impl.allocate(spv::OpCompositeConstruct, inst);
+	auto *construct = bind_to_instruction
+		? impl.allocate(spv::OpCompositeConstruct, inst)
+		: impl.allocate(spv::OpCompositeConstruct, impl.get_type_id(inst->getType()));
 	for (uint32_t i = 0; i < 9; i++)
 		construct->add_id(components[i]);
 	impl.add(construct);
-	return true;
+	return construct->id;
 }
 
 bool emit_ray_tracing_cluster_id_instruction(Converter::Impl &impl, const llvm::CallInst *inst)
@@ -381,7 +383,7 @@ bool emit_ray_tracing_triangle_object_position_instruction(Converter::Impl &impl
 	positions->add_id(var_id);
 	impl.add(positions);
 
-	return emit_triangle_positions_array_to_vec9(impl, inst, positions->id);
+	return emit_triangle_positions_array_to_vec9(impl, inst, positions->id) != 0;
 }
 
 bool emit_ray_tracing_hit_kind_instruction(Converter::Impl &impl, const llvm::CallInst *inst)
@@ -707,7 +709,7 @@ bool emit_ray_query_triangle_object_position_instruction(Converter::Impl &impl, 
 	positions->add_id(builder.makeUintConstant(intersection));
 	impl.add(positions);
 
-	return emit_triangle_positions_array_to_vec9(impl, instruction, positions->id);
+	return emit_triangle_positions_array_to_vec9(impl, instruction, positions->id) != 0;
 }
 
 bool emit_ray_query_commit_non_opaque_triangle_instruction(Converter::Impl &impl, const llvm::CallInst *instruction)
@@ -1456,6 +1458,8 @@ bool emit_hit_object_triangle_object_position_instruction(Converter::Impl &impl,
 	builder.addExtension("SPV_KHR_ray_tracing_position_fetch");
 	builder.addCapability(spv::CapabilityRayTracingPositionFetchKHR);
 
+	// Keep suppress_unbound = false so HitObject::FromRayQuery (which starts unbound until SBT assignment)
+	// retains its recorded hit state; guard non-hit objects (Miss/Empty) via OpHitObjectIsHitEXT.
 	spv::Id hit_object = consume_hit_object(impl, instruction);
 
 	spv::Id float32 = builder.makeFloatType(32);
@@ -1466,7 +1470,19 @@ bool emit_hit_object_triangle_object_position_instruction(Converter::Impl &impl,
 	positions->add_id(hit_object);
 	impl.add(positions);
 
-	return emit_triangle_positions_array_to_vec9(impl, instruction, positions->id);
+	spv::Id vec9_id = emit_triangle_positions_array_to_vec9(impl, instruction, positions->id, false);
+	if (!vec9_id)
+		return false;
+
+	auto *is_hit = impl.allocate(spv::OpHitObjectIsHitEXT, builder.makeBoolType());
+	is_hit->add_id(hit_object);
+	impl.add(is_hit);
+
+	spv::Id zero_vec9 = builder.makeNullConstant(impl.get_type_id(instruction->getType()));
+	auto *select_op = impl.allocate(spv::OpSelect, instruction);
+	select_op->add_ids({ is_hit->id, vec9_id, zero_vec9 });
+	impl.add(select_op);
+	return true;
 }
 
 }

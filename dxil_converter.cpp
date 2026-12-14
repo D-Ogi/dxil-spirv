@@ -122,6 +122,11 @@ void Converter::get_compute_wave_size_range(uint32_t &min, uint32_t &max, uint32
 	preferred = impl->execution_mode_meta.wave_size_preferred;
 }
 
+uint32_t Converter::get_group_shared_limit_bytes() const
+{
+	return impl->execution_mode_meta.group_shared_limit_bytes;
+}
+
 uint32_t Converter::get_compute_heuristic_max_wave_size() const
 {
 	if (impl->execution_mode_meta.wave_size_min)
@@ -8057,8 +8062,23 @@ bool Converter::Impl::emit_execution_modes_thread_wave_properties(const llvm::MD
 
 	if (auto *group_shared_limit_node = get_shader_property_tag(entry_point_meta, DXIL::ShaderPropertyTag::GroupSharedLimit))
 	{
-		if (auto *const_meta = llvm::dyn_cast<llvm::ConstantAsMetadata>(*group_shared_limit_node))
-			execution_mode_meta.group_shared_limit_bytes = uint32_t(const_meta->getValue()->getUniqueInteger().getZExtValue());
+		auto *const_meta = llvm::dyn_cast<llvm::ConstantAsMetadata>(*group_shared_limit_node);
+		auto *const_int = const_meta ? llvm::dyn_cast<llvm::ConstantInt>(const_meta->getValue()) : nullptr;
+		if (!const_int)
+		{
+			LOGE("Invalid GroupSharedLimit metadata: expected integer constant.\n");
+			return false;
+		}
+
+		uint64_t limit_bytes = const_int->getUniqueInteger().getZExtValue();
+		if (limit_bytes > UINT32_MAX || (limit_bytes & 3u) != 0)
+		{
+			LOGE("Invalid GroupSharedLimit value %llu: must fit in uint32 and be 4-byte aligned.\n",
+			     static_cast<unsigned long long>(limit_bytes));
+			return false;
+		}
+
+		execution_mode_meta.group_shared_limit_bytes = uint32_t(limit_bytes);
 	}
 
 	unsigned threads[3];

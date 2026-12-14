@@ -1252,6 +1252,10 @@ DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_converter_get_compute_required_wave
 DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_converter_get_compute_wave_size_range(
 	dxil_spv_converter converter, unsigned *wave_size, unsigned *wave_size_max, unsigned *wave_size_preferred);
 
+/* After compilation, queries declared GroupSharedLimit in bytes (0 if omitted). */
+DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_converter_get_group_shared_limit_bytes(
+	dxil_spv_converter converter, unsigned *limit_bytes);
+
 /* After compilation. Queries suggested maximum wave size. The behavior here depends on heuristics
  * and can be ignored, but is often used for workarounds and identifying dubious shader code.
  * If *wave_size is non-zero, could map to requiredSubgroupSize. */

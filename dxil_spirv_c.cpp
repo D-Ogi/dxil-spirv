@@ -439,6 +439,7 @@ struct dxil_spv_converter_s
 	uint32_t wave_size_min = 0;
 	uint32_t wave_size_max = 0;
 	uint32_t wave_size_preferred = 0;
+	uint32_t group_shared_limit_bytes = 0;
 	uint32_t heuristic_min_wave_size = 0;
 	uint32_t heuristic_max_wave_size = 0;
 	Vector<std::pair<unsigned, unsigned>> root_parameter_mappings;
@@ -1003,6 +1004,7 @@ dxil_spv_result dxil_spv_converter_run(dxil_spv_converter converter)
 	                                        converter->workgroup_size[1],
 	                                        converter->workgroup_size[2]);
 	dxil_converter.get_compute_wave_size_range(converter->wave_size_min, converter->wave_size_max, converter->wave_size_preferred);
+	converter->group_shared_limit_bytes = dxil_converter.get_group_shared_limit_bytes();
 	converter->heuristic_min_wave_size = dxil_converter.get_compute_heuristic_min_wave_size();
 	converter->heuristic_max_wave_size = dxil_converter.get_compute_heuristic_max_wave_size();
 	converter->patch_vertex_count = dxil_converter.get_patch_vertex_count();
@@ -1961,6 +1963,16 @@ dxil_spv_result dxil_spv_converter_get_compute_wave_size_range(
 	*wave_size_min = converter->wave_size_min;
 	*wave_size_max = converter->wave_size_max;
 	*wave_size_preferred = converter->wave_size_preferred;
+	return DXIL_SPV_SUCCESS;
+}
+
+dxil_spv_result dxil_spv_converter_get_group_shared_limit_bytes(
+	dxil_spv_converter converter, unsigned *limit_bytes)
+{
+	if (!converter || !limit_bytes)
+		return DXIL_SPV_ERROR_INVALID_ARGUMENT;
+
+	*limit_bytes = converter->group_shared_limit_bytes;
 	return DXIL_SPV_SUCCESS;
 }
 

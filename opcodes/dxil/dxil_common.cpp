@@ -23,6 +23,7 @@
  */
 
 #include "dxil_common.hpp"
+#include "NonSemanticDebugBreak.h"
 #include "logging.hpp"
 #include "opcodes/converter_impl.hpp"
 #include "spirv_module.hpp"
@@ -804,10 +805,28 @@ bool stage_supports_workgroups(Converter::Impl &impl)
 	}
 }
 
-bool emit_debug_break_instruction(Converter::Impl &, const llvm::CallInst *)
+bool emit_debug_break_instruction(Converter::Impl &impl, const llvm::CallInst *)
 {
-	// Treat DebugBreak as a no-op when runtime shader debugging is unavailable.
-	return true;
+	switch (impl.options.debug_break_behavior)
+	{
+	case DebugBreakBehavior::AlwaysBreak:
+	{
+		auto &builder = impl.builder();
+		builder.addExtension("SPV_KHR_non_semantic_info");
+		spv::Id ext = builder.import("NonSemantic.DebugBreak");
+		auto *op = impl.allocate(spv::OpExtInst, builder.makeVoidType());
+		op->add_id(ext);
+		op->add_literal(NonSemanticDebugBreakDebugBreak);
+		impl.add(op);
+		return true;
+	}
+
+	case DebugBreakBehavior::Default:
+	case DebugBreakBehavior::ForceNop:
+	default:
+		// Runtime debugging is disabled/unavailable (HaltSupported == FALSE); lower to no-op.
+		return true;
+	}
 }
 
 bool emit_is_debugging_enabled_instruction(Converter::Impl &impl, const llvm::CallInst *instruction)

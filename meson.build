@@ -159,4 +159,16 @@ if not meson.is_subproject()
     dependencies : [ dxil_spirv_dep ],
     override_options : [ 'cpp_std=' + dxil_spirv_cpp_std ])
   test('sm610-baseline', sm610_baseline_test, timeout : 60)
+
+  if add_languages('c', required : false)
+    dxil_spirv_c_compiler = meson.get_compiler('c')
+    sm610_c_api_args = dxil_spirv_c_compiler.get_supported_arguments([
+      '/W4', '/WX', '-Wall', '-Wextra', '-Werror'
+    ])
+    sm610_c_api_test = executable('sm610_c_api_test',
+      'tests/sm610_c_api_test.c',
+      c_args : sm610_c_api_args,
+      dependencies : [ dxil_spirv_dep ])
+    test('sm610-c-api', sm610_c_api_test, timeout : 60)
+  endif
 endif
