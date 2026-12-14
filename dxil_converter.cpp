@@ -4960,6 +4960,13 @@ bool Converter::Impl::emit_patch_variables()
 		auto actual_element_type = normalize_component_type(static_cast<DXIL::ComponentType>(get_constant_metadata(patch, 2)));
 		auto effective_element_type = get_effective_input_output_type(actual_element_type);
 		auto system_value = static_cast<DXIL::Semantic>(get_constant_metadata(patch, 3));
+		if ((execution_model == spv::ExecutionModelTessellationControl ||
+		     execution_model == spv::ExecutionModelTessellationEvaluation) &&
+		    system_value != DXIL::Semantic::TessFactor &&
+		    system_value != DXIL::Semantic::InsideTessFactor)
+		{
+			system_value = DXIL::Semantic::User;
+		}
 
 		unsigned semantic_index = 0;
 		if (patch->getOperand(4))
@@ -8624,9 +8631,9 @@ void Converter::Impl::emit_patch_output_lowering(CFGNode *bb)
 		auto *patch = llvm::cast<llvm::MDNode>(patch_node->getOperand(i));
 		auto element_id = get_constant_metadata(patch, 0);
 		auto actual_element_type = normalize_component_type(static_cast<DXIL::ComponentType>(get_constant_metadata(patch, 2)));
-		auto system_value = static_cast<DXIL::Semantic>(get_constant_metadata(patch, 3));
+		auto &meta = patch_elements_meta[element_id];
 
-		if (system_value != DXIL::Semantic::User)
+		if (!meta.lowering)
 			continue;
 
 		auto rows = get_constant_metadata(patch, 6);
@@ -8634,7 +8641,6 @@ void Converter::Impl::emit_patch_output_lowering(CFGNode *bb)
 		auto start_row = get_constant_metadata(patch, 8);
 		auto start_col = get_constant_metadata(patch, 9);
 
-		auto &meta = patch_elements_meta[element_id];
 		assert(meta.id);
 
 		for (unsigned row = 0; row < rows; row++)

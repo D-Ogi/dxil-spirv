@@ -145,4 +145,11 @@ if not meson.is_subproject()
     dependencies : [ dxil_spirv_dep ],
     override_options : [ 'cpp_std=' + dxil_spirv_cpp_std ])
   test('dxbc-subroutine-depth', dxbc_subroutine_depth_test, timeout : 60)
+
+  view_instancing_patch_mesh_test = executable('view_instancing_patch_mesh_test',
+    'tests/view_instancing_patch_mesh_test.cpp',
+    include_directories : [ dxil_spirv_include_dirs ],
+    dependencies : [ dxil_spirv_dep ],
+    override_options : [ 'cpp_std=' + dxil_spirv_cpp_std ])
+  test('view-instancing-patch-mesh', view_instancing_patch_mesh_test, timeout : 60)
 endif
