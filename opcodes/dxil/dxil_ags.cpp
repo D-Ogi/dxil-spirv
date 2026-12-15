@@ -27,6 +27,7 @@
 #include "spirv_module.hpp"
 #include "opcodes/converter_impl.hpp"
 #include "dxil_common.hpp"
+#include "dxil_coopmat.hpp"
 #include "dxil_sampling.hpp"
 #include "dxil_buffer.hpp"
 #include "logging.hpp"
@@ -121,7 +122,7 @@ static bool emit_magic_ags_atomic_u64(Converter::Impl &impl, spv::Id image_id,
 	return true;
 }
 
-static spv::Id make_fp8_type(Converter::Impl &impl, bool load_store)
+spv::Id make_fp8_type(Converter::Impl &impl, bool load_store)
 {
 	if (impl.options.wmma_fp8)
 		return impl.builder().makeFloatType(8, spv::FPEncodingFloat8E4M3EXT);
@@ -363,7 +364,7 @@ static spv::Id emit_coopmat_transfer(Converter::Impl &impl, spv::Id v, uint32_t 
 	return call->id;
 }
 
-static spv::Id emit_coopmat_broken_saturation_fixup(Converter::Impl &impl, spv::Id v, spv::Id type_id)
+spv::Id emit_coopmat_broken_saturation_fixup(Converter::Impl &impl, spv::Id v, spv::Id type_id)
 {
 	spv::Id call_id = impl.spirv_module.get_helper_call_id(HelperCall::CoopMatSaturationFixup, type_id);
 
@@ -382,7 +383,7 @@ static spv::Id emit_coopmat_broken_saturation_fixup(Converter::Impl &impl, spv::
 	return call->id;
 }
 
-static spv::Id emit_coopmat_saturate_fp8(Converter::Impl &impl, spv::Id v, spv::Id type_id)
+spv::Id emit_coopmat_saturate_fp8(Converter::Impl &impl, spv::Id v, spv::Id type_id)
 {
 	spv::Id call_id = impl.spirv_module.get_helper_call_id(HelperCall::CoopMatSaturateFP8, type_id);
 
@@ -1904,7 +1905,7 @@ static bool emit_wmma_store(Converter::Impl &impl)
 	return true;
 }
 
-static void emit_subgroup_barrier(Converter::Impl &impl)
+void emit_subgroup_barrier(Converter::Impl &impl)
 {
 	auto &builder = impl.builder();
 	auto *barrier = impl.allocate(spv::OpControlBarrier);
