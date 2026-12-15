@@ -160,6 +160,13 @@ if not meson.is_subproject()
     override_options : [ 'cpp_std=' + dxil_spirv_cpp_std ])
   test('sm610-baseline', sm610_baseline_test, timeout : 60)
 
+  coopmat_scope_test = executable('coopmat_scope_test',
+    'tests/coopmat_scope_test.cpp',
+    include_directories : [ dxil_spirv_include_dirs ],
+    dependencies : [ dxil_spirv_dep ],
+    override_options : [ 'cpp_std=' + dxil_spirv_cpp_std ])
+  test('coopmat-scope', coopmat_scope_test, timeout : 60)
+
   if add_languages('c', required : false)
     dxil_spirv_c_compiler = meson.get_compiler('c')
     sm610_c_api_args = dxil_spirv_c_compiler.get_supported_arguments([

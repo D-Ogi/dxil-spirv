@@ -128,7 +128,10 @@ public:
     Id makeIntType(int width) { return makeIntegerType(width, true); }
     Id makeUintType(int width) { return makeIntegerType(width, false); }
     Id makeFloatType(int width, int encoding = -1);
-    Id makeCooperativeMatrixType(spv::Id scalar_type, spv::Id rows, spv::Id cols, spv::Id use);
+    // The scope is part of the type. It defaults to the subgroup scope, which every caller of the AGS WMMA path
+    // and of the wave operations of Linear Algebra uses.
+    Id makeCooperativeMatrixType(spv::Id scalar_type, spv::Id rows, spv::Id cols, spv::Id use,
+                                 spv::Scope scope = spv::ScopeSubgroup);
     Id makeStructType(const dxil_spv::Vector<Id>& members, const char*);
     Id makeStructResultType(Id type0, Id type1);
     Id makeVectorType(Id component, int size);

@@ -391,23 +391,33 @@ Id Builder::makeFloatType(int width, int encoding)
     return type->getResultId();
 }
 
-Id Builder::makeCooperativeMatrixType(spv::Id scalar_type, spv::Id rows, spv::Id cols, spv::Id use)
+Id Builder::makeCooperativeMatrixType(spv::Id scalar_type, spv::Id rows, spv::Id cols, spv::Id use, spv::Scope scope)
 {
+	// The scope is an operand of the type, so two scopes of one shape are two types, and the search must hold
+	// the scope as well. It looks the constant of the scope up and never makes one: a type that is already
+	// built carries a constant that exists, so a scope with no constant yet can have no type either. A
+	// makeUintConstant() here would give that constant an id in front of the type on the first call of a
+	// module and move the id of every instruction after it.
+	// The uint type is there: the rows, the columns and the use are uint constants of the caller.
+	const Id found_scope = findScalarConstant(OpTypeInt, OpConstant, makeUintType(32), scope);
 	Instruction* type;
-	for (int t = 0; t < (int)coopmatTypes.size(); ++t) {
-		type = coopmatTypes[t];
-		if (type->getIdOperand(0) == scalar_type &&
-		    type->getIdOperand(2) == rows &&
-		    type->getIdOperand(3) == cols &&
-		    type->getIdOperand(4) == use)
-			return type->getResultId();
+	if (found_scope) {
+		for (int t = 0; t < (int)coopmatTypes.size(); ++t) {
+			type = coopmatTypes[t];
+			if (type->getIdOperand(0) == scalar_type &&
+			    type->getIdOperand(1) == found_scope &&
+			    type->getIdOperand(2) == rows &&
+			    type->getIdOperand(3) == cols &&
+			    type->getIdOperand(4) == use)
+				return type->getResultId();
+		}
 	}
 
 	addExtension("SPV_KHR_cooperative_matrix");
 	addCapability(spv::CapabilityCooperativeMatrixKHR);
 	type = new Instruction(getUniqueId(), NoType, OpTypeCooperativeMatrixKHR);
 	type->addIdOperand(scalar_type);
-	type->addIdOperand(makeUintConstant(spv::ScopeSubgroup));
+	type->addIdOperand(makeUintConstant(scope));
 	type->addIdOperand(rows);
 	type->addIdOperand(cols);
 	type->addIdOperand(use);
