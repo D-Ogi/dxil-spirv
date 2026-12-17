@@ -469,6 +469,28 @@ struct DXILDispatcher
 		// dxil_common.hpp (SM 6.10 debugging intrinsics)
 		OP(DebugBreak) = emit_debug_break_instruction;
 		OP(IsDebuggingEnabled) = emit_is_debugging_enabled_instruction;
+
+		OP(LinAlgMatrixMultiplyAccumulate) = emit_linalg_instruction;
+		OP(LinAlgFillMatrix) = emit_linalg_instruction;
+		OP(LinAlgCopyConvertMatrix) = emit_linalg_instruction;
+		OP(LinAlgMatrixLoadFromDescriptor) = emit_linalg_instruction;
+		OP(LinAlgMatrixLoadFromMemory) = emit_linalg_instruction;
+		OP(LinAlgMatrixLength) = emit_linalg_instruction;
+		OP(LinAlgMatrixGetCoordinate) = emit_linalg_instruction;
+		OP(LinAlgMatrixGetElement) = emit_linalg_instruction;
+		OP(LinAlgMatrixSetElement) = emit_linalg_instruction;
+		OP(LinAlgMatrixStoreToDescriptor) = emit_linalg_instruction;
+		OP(LinAlgMatrixStoreToMemory) = emit_linalg_instruction;
+		OP(LinAlgMatrixQueryAccumulatorLayout) = emit_linalg_instruction;
+		OP(LinAlgMatrixMultiply) = emit_linalg_instruction;
+		OP(LinAlgMatrixAccumulate) = emit_linalg_instruction;
+		OP(LinAlgMatVecMul) = emit_linalg_instruction;
+		OP(LinAlgMatVecMulAdd) = emit_linalg_instruction;
+		OP(LinAlgMatrixAccumulateToDescriptor) = emit_linalg_instruction;
+		OP(LinAlgMatrixAccumulateToMemory) = emit_linalg_instruction;
+		OP(LinAlgMatrixOuterProduct) = emit_linalg_instruction;
+		OP(LinAlgConvert) = emit_linalg_instruction;
+		OP(LinAlgVectorAccumulateToDescriptor) = emit_linalg_instruction;
 	}
 
 #undef OP
@@ -572,6 +594,11 @@ bool dxil_instruction_has_side_effects(const llvm::CallInst *instruction)
 	case DXIL::Op::HitObject_TraceRay:
 	case DXIL::Op::HitObject_SetShaderTableIndex:
 	case DXIL::Op::DebugBreak:
+	case DXIL::Op::LinAlgMatrixStoreToDescriptor:
+	case DXIL::Op::LinAlgMatrixStoreToMemory:
+	case DXIL::Op::LinAlgMatrixAccumulateToDescriptor:
+	case DXIL::Op::LinAlgMatrixAccumulateToMemory:
+	case DXIL::Op::LinAlgVectorAccumulateToDescriptor:
 		ret = true;
 		break;
 
@@ -1658,6 +1685,31 @@ bool analyze_dxil_instruction_primary_pass(Converter::Impl &impl, const llvm::Ca
 		// If we have to do worst-case allocation.
 		impl.shader_analysis.ray_query.num_ray_query_alloca++;
 		impl.shader_analysis.ray_query.statically_used = true;
+		break;
+
+	case DXIL::Op::LinAlgMatrixMultiplyAccumulate:
+	case DXIL::Op::LinAlgFillMatrix:
+	case DXIL::Op::LinAlgCopyConvertMatrix:
+	case DXIL::Op::LinAlgMatrixLoadFromDescriptor:
+	case DXIL::Op::LinAlgMatrixLoadFromMemory:
+	case DXIL::Op::LinAlgMatrixLength:
+	case DXIL::Op::LinAlgMatrixGetCoordinate:
+	case DXIL::Op::LinAlgMatrixGetElement:
+	case DXIL::Op::LinAlgMatrixSetElement:
+	case DXIL::Op::LinAlgMatrixStoreToDescriptor:
+	case DXIL::Op::LinAlgMatrixStoreToMemory:
+	case DXIL::Op::LinAlgMatrixQueryAccumulatorLayout:
+	case DXIL::Op::LinAlgMatrixMultiply:
+	case DXIL::Op::LinAlgMatrixAccumulate:
+	case DXIL::Op::LinAlgMatVecMul:
+	case DXIL::Op::LinAlgMatVecMulAdd:
+	case DXIL::Op::LinAlgMatrixAccumulateToDescriptor:
+	case DXIL::Op::LinAlgMatrixAccumulateToMemory:
+	case DXIL::Op::LinAlgMatrixOuterProduct:
+	case DXIL::Op::LinAlgConvert:
+	case DXIL::Op::LinAlgVectorAccumulateToDescriptor:
+		if (!analyze_linalg_instruction(impl, instruction, opcode))
+			return false;
 		break;
 
 	default:

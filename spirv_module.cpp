@@ -4699,6 +4699,8 @@ bool SPIRVModule::opcode_is_control_dependent(spv::Op opcode)
 	case spv::OpCooperativeMatrixLoadKHR:
 	case spv::OpCooperativeMatrixStoreKHR:
 	case spv::OpCooperativeMatrixMulAddKHR:
+	case spv::OpCooperativeMatrixConvertUseEXT:
+	case spv::OpCooperativeMatrixGetCoordinateEXT:
 
 		return true;
 

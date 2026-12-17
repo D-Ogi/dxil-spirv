@@ -379,7 +379,12 @@ Id Builder::makeFloatType(int width, int encoding)
         }
         break;
     case 16:
-        addCapability(CapabilityFloat16);
+        if (encoding == FPEncodingBFloat16KHR) {
+            addExtension("SPV_KHR_bfloat16");
+            addCapability(CapabilityBFloat16TypeKHR);
+        } else {
+            addCapability(CapabilityFloat16);
+        }
         break;
     case 64:
         addCapability(CapabilityFloat64);
@@ -415,6 +420,14 @@ Id Builder::makeCooperativeMatrixType(spv::Id scalar_type, spv::Id rows, spv::Id
 
 	addExtension("SPV_KHR_cooperative_matrix");
 	addCapability(spv::CapabilityCooperativeMatrixKHR);
+	const Instruction* scalar_inst = module.getInstruction(scalar_type);
+	if (scalar_inst && scalar_inst->getOpCode() == OpTypeFloat &&
+	    scalar_inst->getNumOperands() == 2 &&
+	    scalar_inst->getImmediateOperand(0) == 16 &&
+	    scalar_inst->getImmediateOperand(1) == FPEncodingBFloat16KHR) {
+		addExtension("SPV_KHR_bfloat16");
+		addCapability(spv::CapabilityBFloat16CooperativeMatrixKHR);
+	}
 	type = new Instruction(getUniqueId(), NoType, OpTypeCooperativeMatrixKHR);
 	type->addIdOperand(scalar_type);
 	type->addIdOperand(makeUintConstant(scope));

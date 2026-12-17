@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 the amdgpu-wddm fork of dxil-spirv
  * SPDX-License-Identifier: MIT
  *
- * The matrix type of shader model 6.10 Linear Algebra, read from the module.
+ * Shader model 6.10 Linear Algebra matrix types, validation, and translation.
  */
 
 #pragma once
@@ -36,7 +36,7 @@ enum class LinAlgComponentType : uint32_t
 	BFloat16 = 23
 };
 
-/* Use and scope are not renumbered: the reference header and D3D12 hold the same values. */
+/* Use, scope, and layout are not renumbered: the reference header and D3D12 hold the same values. */
 enum class LinAlgMatrixUse : uint32_t
 {
 	A = 0,
@@ -51,6 +51,16 @@ enum class LinAlgMatrixScope : uint32_t
 	ThreadGroup = 2
 };
 
+enum class LinAlgMatrixLayout : uint32_t
+{
+	RowMajor = 0,
+	ColMajor = 1,
+	MulOptimal = 2,
+	MulOptimalTranspose = 3,
+	OuterProductOptimal = 4,
+	OuterProductOptimalTranspose = 5
+};
+
 /* The five fields of one matrix type. The fields stay raw, because a module can hold a value that no enumeration
  * above has, and the refusal must be able to name the value it read. */
 struct LinAlgMatrixType
@@ -63,11 +73,7 @@ struct LinAlgMatrixType
 };
 
 /* The matrix types of one module, read from !dx.targetTypes, which is the authoritative record of the five
- * fields. The caller builds this once and asks it for the type of a value.
- *
- * It is built where it is needed and thrown away, because the first Linear Algebra operation ends the
- * translation today. When the operations are translated, this becomes one member of Converter::Impl and the
- * call sites stay as they are. */
+ * fields. Cached once per module inside Converter::Impl. */
 class LinAlgModuleTypes
 {
 public:
@@ -91,17 +97,33 @@ private:
 	Vector<LinAlgMatrixType> types;
 };
 
+struct LinAlgState
+{
+	UnorderedMap<const llvm::Module *, LinAlgModuleTypes> module_types;
+	spv::Id u8_array_bda_type = 0;
+};
+
+/* Returns true if type is an LLVM struct named dx.types.LinAlgMatrix*. */
+bool linalg_is_matrix_struct_type(const llvm::Type *type);
+
 /* Reads the five fields out of a struct name of the form dx.types.LinAlgMatrixC<c>M<m>N<n>U<u>S<s>. Returns
  * false when the name does not have that form. The name is a second record of what the tuple holds, and the two
  * must agree. */
 bool linalg_matrix_type_from_name(const char *name, LinAlgMatrixType *out);
 
-/* Checks every matrix type of one Linear Algebra call: that the module records it, that its name agrees with
- * that record, that its five fields are values the shader model has, and that the components it uses are ones
- * the converter is allowed to emit. Logs the reason and returns false on the first fault.
- *
- * The check is here, and not left to the runtime or to a validation layer, because the runtime removes the
- * device for an illegal scope, use or layout with no message at all (DEFECTS.md BD-549, measured on retail
- * WARP 1.0.23 with the debug layer on). */
+/* Lowers a Wave or ThreadGroup dx.types.LinAlgMatrix* struct type to OpTypeCooperativeMatrixKHR.
+ * Refuses Thread-scope matrices (never emits ScopeInvocation) and invalid/unsupported matrix types. */
+spv::Id get_linalg_matrix_type_id(Converter::Impl &impl, const llvm::StructType *struct_type);
+
+/* Checks every matrix type and operation-level legality rule (BD-549 Rules 1 & 2: legal scopes, uses, layouts,
+ * shader stages, resource kinds, and feature gates) for a Linear Algebra call. Logs the reason and returns
+ * false on the first fault. */
 bool validate_linalg_instruction(Converter::Impl &impl, const llvm::CallInst *instruction, uint32_t opcode);
+
+/* Tracks buffer access widths (RawWidth::B8) and side effects for Linear Algebra descriptor ops during the
+ * analysis pass before resource emission. */
+bool analyze_linalg_instruction(Converter::Impl &impl, const llvm::CallInst *instruction, uint32_t opcode);
+
+/* Dispatches DXIL 1.10 Linear Algebra opcodes 322..342. */
+bool emit_linalg_instruction(Converter::Impl &impl, const llvm::CallInst *instruction);
 } // namespace dxil_spv

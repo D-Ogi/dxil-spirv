@@ -4192,6 +4192,9 @@ spv::Id Converter::Impl::get_id_for_constant(const llvm::Constant *constant, uns
 		case 1:
 			return builder.makeBoolConstant(constant->getUniqueInteger().getZExtValue() != 0);
 
+		case 8:
+			return builder.makeUint8Constant(uint8_t(constant->getUniqueInteger().getZExtValue()));
+
 		case 16:
 			return builder.makeUint16Constant(constant->getUniqueInteger().getZExtValue());
 
@@ -4696,6 +4699,8 @@ spv::Id Converter::Impl::get_type_id(const llvm::Type *type, TypeLayoutFlags fla
 		auto *struct_type = llvm::cast<llvm::StructType>(type);
 		if (struct_type->hasName() && struct_type->getName() == "dx.types.HitObject")
 			return builder.makeVectorType(builder.makeUintType(32), 3);
+		if (options.linear_algebra && linalg_is_matrix_struct_type(struct_type))
+			return get_linalg_matrix_type_id(*this, struct_type);
 		Vector<spv::Id> member_types;
 		member_types.reserve(struct_type->getStructNumElements());
 		for (unsigned i = 0; i < struct_type->getStructNumElements(); i++)
@@ -10154,10 +10159,27 @@ bool Converter::Impl::analyze_instructions(llvm::Function *func, const Vector<ll
 	ags.reset_analysis();
 	nvapi.reset_analysis();
 
-	if (shader_analysis.require_wmma)
+	if (shader_analysis.require_wmma || shader_analysis.require_linalg)
 		execution_mode_meta.memory_model = spv::MemoryModelVulkan;
 
 	return true;
+}
+
+const LinAlgModuleTypes *Converter::Impl::get_linalg_module_types()
+{
+	if (!current_module)
+		return nullptr;
+
+	auto itr = linalg.module_types.find(current_module);
+	if (itr != linalg.module_types.end())
+		return &itr->second;
+
+	LinAlgModuleTypes parsed;
+	if (!parsed.parse(*current_module))
+		return nullptr;
+
+	auto inserted = linalg.module_types.emplace(current_module, std::move(parsed));
+	return &inserted.first->second;
 }
 
 bool Converter::Impl::composite_is_accessed(const llvm::Value *composite) const
@@ -10392,7 +10414,8 @@ ConvertedFunction Converter::Impl::convert_entry_point()
 
 	if (options.quirks.legacy_memory_model_coherent_images &&
 	    declares_globally_coherent_images() &&
-	    !shader_analysis.require_wmma)
+	    !shader_analysis.require_wmma &&
+	    !shader_analysis.require_linalg)
 	{
 		execution_mode_meta.memory_model = spv::MemoryModelGLSL450;
 	}

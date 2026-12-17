@@ -32,6 +32,7 @@
 #include "descriptor_qa.hpp"
 #include "opcodes.hpp"
 #include "dxil/dxil_ags.hpp"
+#include "dxil/dxil_linalg.hpp"
 #include "dxil/dxil_nvapi.hpp"
 
 #include "GLSL.std.450.h"
@@ -1192,6 +1193,7 @@ struct Converter::Impl
 		bool has_group_shared_access = false;
 		bool needs_auto_group_shared_barriers = false;
 		bool require_wmma = false;
+		bool require_linalg = false;
 
 		struct
 		{
@@ -1288,5 +1290,8 @@ struct Converter::Impl
 		StoragePool pool;
 		Vector<llvm::BasicBlock *> blocks;
 	} hit_object;
+
+	LinAlgState linalg;
+	const LinAlgModuleTypes *get_linalg_module_types();
 };
 } // namespace dxil_spv
