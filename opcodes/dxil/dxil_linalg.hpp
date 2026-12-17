@@ -105,10 +105,23 @@ struct LinAlgLdsScratch
 	spv::Id var_id = 0;
 };
 
+struct LinAlgThreadMatrixView
+{
+	const llvm::Value *handle_val = nullptr;
+	spv::Id byte_offset_id = 0;
+	spv::Id byte_stride_id = 0;
+	LinAlgMatrixLayout layout = LinAlgMatrixLayout::RowMajor;
+	uint32_t alignment = 128;
+	LinAlgMatrixType mat = {};
+};
+
 struct LinAlgState
 {
 	UnorderedMap<const llvm::Module *, LinAlgModuleTypes> module_types;
 	spv::Id u8_array_bda_type = 0;
+	spv::Id thread_a_struct_type = 0;
+	UnorderedMap<spv::Id, spv::Id> bda_array_types;
+	UnorderedMap<const llvm::Value *, LinAlgThreadMatrixView> thread_matrix_views;
 	Vector<LinAlgLdsScratch> lds_scratches;
 };
 
@@ -120,8 +133,9 @@ bool linalg_is_matrix_struct_type(const llvm::Type *type);
  * must agree. */
 bool linalg_matrix_type_from_name(const char *name, LinAlgMatrixType *out);
 
-/* Lowers a Wave or ThreadGroup dx.types.LinAlgMatrix* struct type to OpTypeCooperativeMatrixKHR.
- * Refuses Thread-scope matrices (never emits ScopeInvocation) and invalid/unsupported matrix types. */
+/* Lowers dx.types.LinAlgMatrix* struct types: Wave/ThreadGroup -> OpTypeCooperativeMatrixKHR,
+ * Thread use A -> lightweight descriptor view struct, Thread use Accumulator -> O(M+N) outer-product struct.
+ * Never emits OpTypeCooperativeMatrixKHR with ScopeInvocation. */
 spv::Id get_linalg_matrix_type_id(Converter::Impl &impl, const llvm::StructType *struct_type);
 
 /* Checks every matrix type and operation-level legality rule (BD-549 Rules 1 & 2: legal scopes, uses, layouts,

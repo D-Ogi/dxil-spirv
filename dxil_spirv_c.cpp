@@ -44,6 +44,11 @@ void dxil_spv_get_version(unsigned *major, unsigned *minor, unsigned *patch)
 	*patch = DXIL_SPV_API_VERSION_PATCH;
 }
 
+dxil_spv_bool dxil_spv_supports_linear_algebra_translation(void)
+{
+	return DXIL_SPV_TRUE;
+}
+
 struct dxil_spv_parsed_blob_s
 {
 	LLVMBCParser bc;

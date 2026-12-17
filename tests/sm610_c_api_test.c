@@ -59,8 +59,13 @@ int main(void)
 			fprintf(stderr, "FAIL: DXIL_SPV_OPTION_BFLOAT16_SUPPORT not supported\n");
 			return 1;
 		}
+		if (dxil_spv_supports_linear_algebra_translation() != DXIL_SPV_TRUE)
+		{
+			fprintf(stderr, "FAIL: dxil_spv_supports_linear_algebra_translation returned FALSE\n");
+			return 1;
+		}
 	}
 
-	printf("PASS: sm610_c_api_test (6 checks, 0 failures)\n");
+	printf("PASS: sm610_c_api_test (7 checks, 0 failures)\n");
 	return 0;
 }

@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: MIT
  *
  * Host tests for Shader Model 6.10 Linear Algebra matrix types, BD-549 legality validation,
- * and Wave/ThreadGroup matrix opcodes (322..335).
+ * and full opcode suite (322..342: Wave/ThreadGroup and Thread-scope operations).
  *
  * Two BD-549 rules (measured on retail WARP 1.0.23 with debug layer on):
  * 1. The runtime removes the device with no validation message on an illegal scope, use,
@@ -525,12 +525,34 @@ static void test_c1_raw_u32_tgsm_roundtrip()
 	check("c1-raw-u32-tgsm: spirv-val passes", validate_spirv("c1_raw_u32_tgsm", r.spirv));
 }
 
-static void test_warp_memory_fixture_reaches_deferred_339()
+static void test_matrix_memory_fixture()
 {
-	CompileOptions opts;
-	auto r = compile_fixture_ex(linalg_matrix_memory_dxil, sizeof(linalg_matrix_memory_dxil), opts);
-	check("matrix-memory [Commit 1]: translates 325/332/323 and cleanly stops at deferred 339",
-	      r.res != DXIL_SPV_SUCCESS && says(r.errors, "opcode 339 is not implemented yet"));
+	CompileOptions ssbo_opts;
+	auto ssbo = compile_fixture_ex(linalg_matrix_memory_dxil, sizeof(linalg_matrix_memory_dxil), ssbo_opts);
+	check("matrix-memory [SSBO]: succeeds end-to-end (325/332/323/339/326/331/324/338)",
+	      ssbo.res == DXIL_SPV_SUCCESS);
+	check("matrix-memory [SSBO]: emits OpAtomicFAddEXT + GetCoordinateEXT + LoopMerge",
+	      has_extension(ssbo.spirv, "SPV_EXT_shader_atomic_float_add") &&
+	      has_capability(ssbo.spirv, spv::CapabilityAtomicFloat32AddEXT) &&
+	      has_capability(ssbo.spirv, spv::CapabilityCooperativeMatrixGetCoordinateEXT) &&
+	      count_opcode(ssbo.spirv, spv::OpAtomicFAddEXT) == 2 &&
+	      count_opcode(ssbo.spirv, spv::OpLoopMerge) == 2);
+	check("matrix-memory [SSBO]: spirv-val passes", validate_spirv("mem_ssbo", ssbo.spirv));
+
+	CompileOptions bda_opts;
+	bda_opts.use_bda = true;
+	auto bda = compile_fixture_ex(linalg_matrix_memory_dxil, sizeof(linalg_matrix_memory_dxil), bda_opts);
+	check("matrix-memory [BDA]: succeeds end-to-end", bda.res == DXIL_SPV_SUCCESS);
+	check("matrix-memory [BDA]: emits PhysicalStorageBufferAddresses + OpAtomicFAddEXT",
+	      has_capability(bda.spirv, spv::CapabilityPhysicalStorageBufferAddresses) &&
+	      count_opcode(bda.spirv, spv::OpAtomicFAddEXT) == 2);
+	check("matrix-memory [BDA]: spirv-val passes", validate_spirv("mem_bda", bda.spirv));
+
+	CompileOptions no_coord_opts;
+	no_coord_opts.get_coordinate = false;
+	auto nc = compile_fixture_ex(linalg_matrix_memory_dxil, sizeof(linalg_matrix_memory_dxil), no_coord_opts);
+	check("BD-549 339 missing get_coordinate option: refused",
+	      nc.res != DXIL_SPV_SUCCESS && says(nc.errors, "get_coordinate support"));
 }
 
 /* --- BD-549 negative legality checks --- */
@@ -730,6 +752,186 @@ static void test_c2_negative_rules()
 	      tdim.res != DXIL_SPV_SUCCESS && says(tdim.errors, "transposed destination shape"));
 }
 
+/* --- Commit 3 positive and negative tests (325[Thread], 336..342) --- */
+
+static void test_vector_ops_fixture()
+{
+	CompileOptions ssbo_opts;
+	auto ssbo = compile_fixture_ex(linalg_vector_ops_dxil, sizeof(linalg_vector_ops_dxil), ssbo_opts);
+	check("vector-ops [SSBO]: succeeds end-to-end (325[Thread]/336/337/341/340/338[Thread]/342)",
+	      ssbo.res == DXIL_SPV_SUCCESS);
+	check("vector-ops [SSBO]: zero OpTypeCooperativeMatrixKHR (no ScopeInvocation) + OpAtomicFAddEXT",
+	      count_opcode(ssbo.spirv, spv::OpTypeCooperativeMatrixKHR) == 0 &&
+	      has_capability(ssbo.spirv, spv::CapabilityAtomicFloat32AddEXT) &&
+	      count_opcode(ssbo.spirv, spv::OpAtomicFAddEXT) == 20 &&
+	      count_opcode(ssbo.spirv, spv::OpConvertFToS) == 4);
+	check("vector-ops [SSBO]: spirv-val passes", validate_spirv("vec_ssbo", ssbo.spirv));
+
+	CompileOptions bda_opts;
+	bda_opts.use_bda = true;
+	auto bda = compile_fixture_ex(linalg_vector_ops_dxil, sizeof(linalg_vector_ops_dxil), bda_opts);
+	check("vector-ops [BDA]: succeeds end-to-end", bda.res == DXIL_SPV_SUCCESS);
+	check("vector-ops [BDA]: zero OpTypeCooperativeMatrixKHR + PhysicalStorageBufferAddresses",
+	      count_opcode(bda.spirv, spv::OpTypeCooperativeMatrixKHR) == 0 &&
+	      has_capability(bda.spirv, spv::CapabilityPhysicalStorageBufferAddresses) &&
+	      count_opcode(bda.spirv, spv::OpAtomicFAddEXT) == 20);
+	check("vector-ops [BDA]: spirv-val passes", validate_spirv("vec_bda", bda.spirv));
+}
+
+static void test_c3_pixel_thread_ops()
+{
+	CompileOptions ssbo_opts;
+	auto ssbo = compile_fixture_ex(linalg_c3_pixel_thread_ops_dxil, sizeof(linalg_c3_pixel_thread_ops_dxil), ssbo_opts);
+	check("c3-pixel-thread-ops [SSBO]: Pixel Shader thread-scope ops succeed", ssbo.res == DXIL_SPV_SUCCESS);
+	check("c3-pixel-thread-ops [SSBO]: zero coopmat + OpAtomicFAddEXT + OpAtomicIAdd",
+	      count_opcode(ssbo.spirv, spv::OpTypeCooperativeMatrixKHR) == 0 &&
+	      count_opcode(ssbo.spirv, spv::OpAtomicFAddEXT) == 16 &&
+	      count_opcode(ssbo.spirv, spv::OpAtomicIAdd) == 4);
+	check("c3-pixel-thread-ops [SSBO]: spirv-val passes", validate_spirv("c3_ps_ssbo", ssbo.spirv));
+
+	CompileOptions bda_opts;
+	bda_opts.use_bda = true;
+	auto bda = compile_fixture_ex(linalg_c3_pixel_thread_ops_dxil, sizeof(linalg_c3_pixel_thread_ops_dxil), bda_opts);
+	check("c3-pixel-thread-ops [BDA]: Pixel Shader thread-scope ops succeed", bda.res == DXIL_SPV_SUCCESS);
+	check("c3-pixel-thread-ops [BDA]: spirv-val passes", validate_spirv("c3_ps_bda", bda.spirv));
+}
+
+static void test_c3_packed_convert_and_longvec()
+{
+	CompileOptions bf_opts;
+	bf_opts.bfloat16 = true;
+	auto ssbo = compile_fixture_ex(linalg_c3_packed_convert_and_matvec_dxil,
+	                               sizeof(linalg_c3_packed_convert_and_matvec_dxil), bf_opts);
+	check("c3-packed-longvec [SSBO, bf16=true]: succeeds", ssbo.res == DXIL_SPV_SUCCESS);
+	check("c3-packed-longvec [SSBO]: emits LongVectorEXT, BFloat16TypeKHR, 2D LoopMerge (10x8), OpAtomicFAddEXT, OpAtomicIAdd",
+	      has_capability(ssbo.spirv, spv::CapabilityLongVectorEXT) &&
+	      has_capability(ssbo.spirv, spv::CapabilityBFloat16TypeKHR) &&
+	      count_opcode(ssbo.spirv, spv::OpLoopMerge) == 2 &&
+	      count_opcode(ssbo.spirv, spv::OpAtomicFAddEXT) == 1 &&
+	      count_opcode(ssbo.spirv, spv::OpAtomicIAdd) == 8);
+	check("c3-packed-longvec [SSBO]: spirv-val passes", validate_spirv("c3_pack_ssbo", ssbo.spirv));
+
+	bf_opts.use_bda = true;
+	auto bda = compile_fixture_ex(linalg_c3_packed_convert_and_matvec_dxil,
+	                              sizeof(linalg_c3_packed_convert_and_matvec_dxil), bf_opts);
+	check("c3-packed-longvec [BDA, bf16=true]: succeeds", bda.res == DXIL_SPV_SUCCESS);
+	check("c3-packed-longvec [BDA]: spirv-val passes", validate_spirv("c3_pack_bda", bda.spirv));
+
+	CompileOptions no_bf_opts;
+	no_bf_opts.bfloat16 = false;
+	auto nobf = compile_fixture_ex(linalg_c3_packed_convert_and_matvec_dxil,
+	                               sizeof(linalg_c3_packed_convert_and_matvec_dxil), no_bf_opts);
+	check("c3-packed-longvec [bf16=false]: 341 BFloat16 refused cleanly",
+	      nobf.res != DXIL_SPV_SUCCESS && says(nobf.errors, "BFLOAT16"));
+}
+
+static void test_c3_wave_atomic_raw_u32()
+{
+	CompileOptions opts;
+	auto r = compile_fixture_ex(linalg_c3_wave_atomic_raw_u32_dxil,
+	                            sizeof(linalg_c3_wave_atomic_raw_u32_dxil), opts);
+	check("c3-wave-atomic-raw-u32: succeeds (339 F32 CAS on group_shared_raw_u32 + 338 I32 OpAtomicIAdd)",
+	      r.res == DXIL_SPV_SUCCESS);
+	check("c3-wave-atomic-raw-u32: emits OpAtomicCompareExchange + OpAtomicIAdd",
+	      count_opcode(r.spirv, spv::OpAtomicCompareExchange) == 1 &&
+	      count_opcode(r.spirv, spv::OpAtomicIAdd) >= 2);
+	check("c3-wave-atomic-raw-u32: spirv-val passes", validate_spirv("c3_wave_raw32", r.spirv));
+}
+
+static void test_c3_f16_matvec()
+{
+	CompileOptions n16;
+	n16.min_precision_native_16bit = true;
+	auto r1 = compile_fixture_ex(linalg_c3_f16_matvec_dxil, sizeof(linalg_c3_f16_matvec_dxil), n16);
+	check("c3-f16-matvec [native16=true]: succeeds", r1.res == DXIL_SPV_SUCCESS);
+	check("c3-f16-matvec [native16=true]: spirv-val passes", validate_spirv("c3_f16_n16", r1.spirv));
+
+	CompileOptions e16;
+	e16.min_precision_native_16bit = false;
+	auto r2 = compile_fixture_ex(linalg_c3_f16_matvec_dxil, sizeof(linalg_c3_f16_matvec_dxil), e16);
+	check("c3-f16-matvec [native16=false]: succeeds", r2.res == DXIL_SPV_SUCCESS);
+	check("c3-f16-matvec [native16=false]: spirv-val passes", validate_spirv("c3_f16_e16", r2.spirv));
+}
+
+static void test_c3_negative_rules()
+{
+	CompileOptions opts;
+
+	auto s = compile_fixture_ex(linalg_neg_c3_thread_338_stride_dxil, sizeof(linalg_neg_c3_thread_338_stride_dxil), opts);
+	check("BD-549 338[Thread] non-zero byteStride: refused",
+	      s.res != DXIL_SPV_SUCCESS && says(s.errors, "byteStride == 0"));
+
+	auto l = compile_fixture_ex(linalg_neg_c3_thread_338_layout_dxil, sizeof(linalg_neg_c3_thread_338_layout_dxil), opts);
+	check("BD-549 338[Thread] RowMajor layout (must be OuterProductOptimal): refused",
+	      l.res != DXIL_SPV_SUCCESS && says(l.errors, "layout 0 is not legal"));
+
+	auto uav = compile_fixture_ex(linalg_neg_c3_thread_325_uav_dxil, sizeof(linalg_neg_c3_thread_325_uav_dxil), opts);
+	check("BD-549 325[Thread] writable UAV (must be SRV): refused",
+	      uav.res != DXIL_SPV_SUCCESS && says(uav.errors, "read-only SRV"));
+
+	auto ub = compile_fixture_ex(linalg_neg_c3_thread_325_use_b_dxil, sizeof(linalg_neg_c3_thread_325_use_b_dxil), opts);
+	check("BD-549 325[Thread] use == B (must be A): refused",
+	      ub.res != DXIL_SPV_SUCCESS && says(ub.errors, "requires use A"));
+
+	auto i8 = compile_fixture_ex(linalg_neg_c3_wave_338_i8_dxil, sizeof(linalg_neg_c3_wave_338_i8_dxil), opts);
+	check("BD-549 338[Wave] unsupported atomic component I8: refused",
+	      i8.res != DXIL_SPV_SUCCESS && says(i8.errors, "does not support atomic accumulate"));
+
+	auto cl = compile_fixture_ex(linalg_neg_c3_convert_len_dxil, sizeof(linalg_neg_c3_convert_len_dxil), opts);
+	check("BD-549 341 Convert logical element count mismatch: refused",
+	      cl.res != DXIL_SPV_SUCCESS && says(cl.errors, "incompatible vector types or logical counts"));
+
+	auto ol = compile_fixture_ex(linalg_neg_c3_thread_325_outer_layout_dxil,
+	                             sizeof(linalg_neg_c3_thread_325_outer_layout_dxil), opts);
+	check("BD-549 325[Thread] OuterProductOptimal layout (4): refused",
+	      ol.res != DXIL_SPV_SUCCESS && says(ol.errors, "layout 4 is not legal"));
+
+	auto vs = compile_fixture_ex(linalg_neg_c3_vs_wave_338_dxil, sizeof(linalg_neg_c3_vs_wave_338_dxil), opts);
+	check("BD-549 Vertex Shader Wave-scope operation: refused",
+	      vs.res != DXIL_SPV_SUCCESS && says(vs.errors, "only legal in compute shaders"));
+
+	auto r4 = compile_fixture_ex(linalg_neg_c3_raw_u32_vec4_tgsm_dxil,
+	                             sizeof(linalg_neg_c3_raw_u32_vec4_tgsm_dxil), opts);
+	check("BD-549 339 raw-u32 groupshared float4 (non-scalar u32): refused",
+	      r4.res != DXIL_SPV_SUCCESS && says(r4.errors, "scalar u32"));
+}
+
+static void test_c3_indexed_ssbo_338()
+{
+	CompileOptions opts;
+	auto r = compile_fixture_ex(linalg_c3_indexed_ssbo_338_dxil, sizeof(linalg_c3_indexed_ssbo_338_dxil), opts);
+	check("c3-indexed-ssbo-338 [SSBO]: Wave + Thread 10x8 338 on indexed SSBO succeeds",
+	      r.res == DXIL_SPV_SUCCESS);
+	check("c3-indexed-ssbo-338 [SSBO]: uses VariablePointersStorageBuffer with zero OpPtrAccessChain",
+	      has_capability(r.spirv, spv::CapabilityVariablePointersStorageBuffer) &&
+	      count_opcode(r.spirv, spv::OpPtrAccessChain) == 0 &&
+	      count_opcode(r.spirv, spv::OpAtomicFAddEXT) == 2);
+	check("c3-indexed-ssbo-338 [SSBO]: spirv-val passes", validate_spirv("c3_idx_ssbo_338", r.spirv));
+}
+
+static void test_c3_large_matvec_loop()
+{
+	CompileOptions ssbo_opts;
+	auto ssbo = compile_fixture_ex(linalg_c3_large_matvec_16x16_dxil,
+	                               sizeof(linalg_c3_large_matvec_16x16_dxil), ssbo_opts);
+	check("c3-large-matvec-16x16 [SSBO]: 336/337 loop helper succeeds", ssbo.res == DXIL_SPV_SUCCESS);
+	check("c3-large-matvec-16x16 [SSBO]: emits 2D structured loops (>=4 OpLoopMerge) and LongVectorEXT",
+	      has_capability(ssbo.spirv, spv::CapabilityLongVectorEXT) &&
+	      count_opcode(ssbo.spirv, spv::OpLoopMerge) >= 4 &&
+	      count_opcode(ssbo.spirv, spv::OpPtrAccessChain) == 0);
+	check("c3-large-matvec-16x16 [SSBO]: spirv-val passes", validate_spirv("c3_mv16_ssbo", ssbo.spirv));
+
+	CompileOptions bda_opts;
+	bda_opts.use_bda = true;
+	auto bda = compile_fixture_ex(linalg_c3_large_matvec_16x16_dxil,
+	                              sizeof(linalg_c3_large_matvec_16x16_dxil), bda_opts);
+	check("c3-large-matvec-16x16 [BDA]: 336/337 loop helper succeeds", bda.res == DXIL_SPV_SUCCESS);
+	check("c3-large-matvec-16x16 [BDA]: emits 2D structured loops (>=4 OpLoopMerge) and PhysicalStorageBufferAddresses",
+	      has_capability(bda.spirv, spv::CapabilityPhysicalStorageBufferAddresses) &&
+	      count_opcode(bda.spirv, spv::OpLoopMerge) >= 4);
+	check("c3-large-matvec-16x16 [BDA]: spirv-val passes", validate_spirv("c3_mv16_bda", bda.spirv));
+}
+
 int main()
 {
 	g_spirv_val = getenv("DXIL_SPV_SPIRV_VAL");
@@ -749,7 +951,7 @@ int main()
 	test_c1_f16_and_int_conversions();
 	test_c1_sub32_fill_normalization();
 	test_c1_raw_u32_tgsm_roundtrip();
-	test_warp_memory_fixture_reaches_deferred_339();
+	test_matrix_memory_fixture();
 	test_bd549_negative_rules();
 
 	test_matrix_multiply_fixture();
@@ -758,6 +960,15 @@ int main()
 	test_c2_copy_convert_lds_transpose();
 	test_c2_accumulate();
 	test_c2_negative_rules();
+
+	test_vector_ops_fixture();
+	test_c3_pixel_thread_ops();
+	test_c3_packed_convert_and_longvec();
+	test_c3_wave_atomic_raw_u32();
+	test_c3_f16_matvec();
+	test_c3_indexed_ssbo_338();
+	test_c3_large_matvec_loop();
+	test_c3_negative_rules();
 
 	dxil_spv_end_thread_allocator_context();
 

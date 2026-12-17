@@ -1327,6 +1327,9 @@ DXIL_SPV_PUBLIC_API void dxil_spv_begin_thread_allocator_context(void);
 DXIL_SPV_PUBLIC_API void dxil_spv_end_thread_allocator_context(void);
 DXIL_SPV_PUBLIC_API void dxil_spv_reset_thread_allocator_context(void);
 
+/* Queries whether this build of dxil-spirv supports SM 6.10 Linear Algebra translation. */
+DXIL_SPV_PUBLIC_API dxil_spv_bool dxil_spv_supports_linear_algebra_translation(void);
+
 /* Converter API */
 
 #ifdef __cplusplus
