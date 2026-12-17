@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: MIT
  *
  * Host tests for Shader Model 6.10 Linear Algebra matrix types, BD-549 legality validation,
- * and Commit 1 Wave/ThreadGroup matrix opcodes (323, 325..333).
+ * and Wave/ThreadGroup matrix opcodes (322..335).
  *
  * Two BD-549 rules (measured on retail WARP 1.0.23 with debug layer on):
  * 1. The runtime removes the device with no validation message on an illegal scope, use,
@@ -54,6 +54,7 @@ struct CompileOptions
 	bool linear_algebra = true;
 	bool bfloat16 = false;
 	bool get_coordinate = true;
+	bool coopmat_conversions = true;
 	bool use_bda = false;
 	bool min_precision_native_16bit = true;
 };
@@ -152,11 +153,14 @@ static CompileResult compile_fixture_ex(const uint8_t *blob, size_t size, const 
 				dxil_spv_converter_add_option(converter, &option.base);
 			}
 
-			if (opts.get_coordinate)
+			if (opts.get_coordinate || opts.coopmat_conversions)
 			{
 				dxil_spv_option_cooperative_matrix_maintenance1_support option = {
 					{ DXIL_SPV_OPTION_COOPERATIVE_MATRIX_MAINTENANCE_1_SUPPORT },
-					DXIL_SPV_TRUE, DXIL_SPV_TRUE, DXIL_SPV_TRUE, DXIL_SPV_TRUE
+					DXIL_SPV_TRUE,
+					opts.coopmat_conversions ? DXIL_SPV_TRUE : DXIL_SPV_FALSE,
+					DXIL_SPV_TRUE,
+					opts.get_coordinate ? DXIL_SPV_TRUE : DXIL_SPV_FALSE
 				};
 				dxil_spv_converter_add_option(converter, &option.base);
 			}
@@ -265,6 +269,38 @@ static bool has_capability(const std::vector<uint32_t> &words, spv::Capability c
 		i += word_count;
 	}
 	return false;
+}
+
+static unsigned count_decoration(const std::vector<uint32_t> &words, spv::Decoration dec)
+{
+	unsigned count = 0;
+	for (size_t i = 5; i < words.size(); )
+	{
+		uint32_t word_count = words[i] >> 16;
+		uint32_t opcode = words[i] & 0xffffu;
+		if (word_count == 0 || i + word_count > words.size())
+			break;
+		if (opcode == uint32_t(spv::OpDecorate) && word_count >= 3 && words[i + 2] == uint32_t(dec))
+			++count;
+		i += word_count;
+	}
+	return count;
+}
+
+static std::vector<uint32_t> muladd_operand_masks(const std::vector<uint32_t> &words)
+{
+	std::vector<uint32_t> masks;
+	for (size_t i = 5; i < words.size(); )
+	{
+		uint32_t word_count = words[i] >> 16;
+		uint32_t opcode = words[i] & 0xffffu;
+		if (word_count == 0 || i + word_count > words.size())
+			break;
+		if (opcode == uint32_t(spv::OpCooperativeMatrixMulAddKHR))
+			masks.push_back(word_count >= 7 ? words[i + 6] : 0u);
+		i += word_count;
+	}
+	return masks;
 }
 
 static bool has_extension(const std::vector<uint32_t> &words, const char *ext_name)
@@ -542,6 +578,158 @@ static void test_bd549_negative_rules()
 	      optl.res != DXIL_SPV_SUCCESS && says(optl.errors, "layout 2 is not legal"));
 }
 
+/* --- Commit 2 positive and negative tests (322, 324, 334, 335) --- */
+
+static void test_matrix_multiply_fixture()
+{
+	CompileOptions ssbo_opts;
+	auto ssbo = compile_fixture_ex(linalg_matrix_multiply_dxil, sizeof(linalg_matrix_multiply_dxil), ssbo_opts);
+	check("matrix-multiply [SSBO]: succeeds", ssbo.res == DXIL_SPV_SUCCESS);
+	auto ssbo_masks = muladd_operand_masks(ssbo.spirv);
+	check("matrix-multiply [SSBO]: emits 334+322 MulAdd (mask 0) and 335 OpFAdd",
+	      ssbo_masks.size() == 2 && ssbo_masks[0] == 0u && ssbo_masks[1] == 0u &&
+	      count_opcode(ssbo.spirv, spv::OpFAdd) >= 1 &&
+	      count_opcode(ssbo.spirv, spv::OpConstantNull) >= 1 &&
+	      count_opcode(ssbo.spirv, spv::OpCooperativeMatrixStoreKHR) == 1);
+	check("matrix-multiply [SSBO]: spirv-val passes", validate_spirv("mul_ssbo", ssbo.spirv));
+
+	CompileOptions bda_opts;
+	bda_opts.use_bda = true;
+	auto bda = compile_fixture_ex(linalg_matrix_multiply_dxil, sizeof(linalg_matrix_multiply_dxil), bda_opts);
+	check("matrix-multiply [BDA]: succeeds", bda.res == DXIL_SPV_SUCCESS);
+	check("matrix-multiply [BDA]: emits PhysicalStorageBufferAddresses + MulAdd",
+	      has_capability(bda.spirv, spv::CapabilityPhysicalStorageBufferAddresses) &&
+	      count_opcode(bda.spirv, spv::OpCooperativeMatrixMulAddKHR) == 2);
+	check("matrix-multiply [BDA]: spirv-val passes", validate_spirv("mul_bda", bda.spirv));
+}
+
+static void test_c2_mul_signed_unsigned_and_float()
+{
+	const uint32_t kAllSignedMask =
+	    spv::CooperativeMatrixOperandsMatrixASignedComponentsKHRMask |
+	    spv::CooperativeMatrixOperandsMatrixBSignedComponentsKHRMask |
+	    spv::CooperativeMatrixOperandsMatrixCSignedComponentsKHRMask |
+	    spv::CooperativeMatrixOperandsMatrixResultSignedComponentsKHRMask;
+
+	CompileOptions opts;
+	auto si8 = compile_fixture_ex(linalg_c2_mul_signed_i8_dxil, sizeof(linalg_c2_mul_signed_i8_dxil), opts);
+	check("c2-mul-signed-i8: succeeds", si8.res == DXIL_SPV_SUCCESS);
+	auto si8_masks = muladd_operand_masks(si8.spirv);
+	check("c2-mul-signed-i8: sets all 4 signed component mask bits (0xF)",
+	      si8_masks.size() == 2 && si8_masks[0] == kAllSignedMask && si8_masks[1] == kAllSignedMask);
+	check("c2-mul-signed-i8: spirv-val passes", validate_spirv("c2_mul_i8", si8.spirv));
+
+	auto u8 = compile_fixture_ex(linalg_c2_mul_unsigned_u8_dxil, sizeof(linalg_c2_mul_unsigned_u8_dxil), opts);
+	check("c2-mul-unsigned-u8: succeeds", u8.res == DXIL_SPV_SUCCESS);
+	auto u8_masks = muladd_operand_masks(u8.spirv);
+	check("c2-mul-unsigned-u8: omits signed mask bits (0)",
+	      u8_masks.size() == 2 && u8_masks[0] == 0u && u8_masks[1] == 0u);
+	check("c2-mul-unsigned-u8: spirv-val passes", validate_spirv("c2_mul_u8", u8.spirv));
+
+	CompileOptions bf16_opts;
+	bf16_opts.bfloat16 = true;
+	auto f16_bf16 = compile_fixture_ex(linalg_c2_mul_f16_bf16_dxil, sizeof(linalg_c2_mul_f16_bf16_dxil), bf16_opts);
+	check("c2-mul-f16-bf16: succeeds", f16_bf16.res == DXIL_SPV_SUCCESS);
+	auto f_masks = muladd_operand_masks(f16_bf16.spirv);
+	check("c2-mul-f16-bf16: emits F16+BF16 MulAdd with mask 0 and BFloat16CooperativeMatrixKHR",
+	      f_masks.size() == 2 && f_masks[0] == 0u && f_masks[1] == 0u &&
+	      has_capability(f16_bf16.spirv, spv::CapabilityBFloat16CooperativeMatrixKHR));
+	check("c2-mul-f16-bf16: spirv-val passes", validate_spirv("c2_mul_f16_bf16", f16_bf16.spirv));
+}
+
+static void test_c2_copy_convert_fast_and_fallback()
+{
+	CompileOptions fast_opts;
+	fast_opts.bfloat16 = true;
+	fast_opts.coopmat_conversions = true;
+	auto fast = compile_fixture_ex(linalg_c2_convert_fast_dxil, sizeof(linalg_c2_convert_fast_dxil), fast_opts);
+	check("c2-convert [coopmat1.conversions=true]: succeeds", fast.res == DXIL_SPV_SUCCESS);
+	check("c2-convert [coopmat1.conversions=true]: uses register ConvertUseEXT + TransposeEXT without LDS",
+	      has_capability(fast.spirv, spv::CapabilityCooperativeMatrixConversionsEXT) &&
+	      count_opcode(fast.spirv, spv::OpCooperativeMatrixConvertUseEXT) >= 4 &&
+	      count_decoration(fast.spirv, spv::DecorationCooperativeMatrixTransposeEXT) == 2 &&
+	      count_opcode(fast.spirv, spv::OpFConvert) >= 3 &&
+	      count_opcode(fast.spirv, spv::OpConvertSToF) >= 2 &&
+	      count_opcode(fast.spirv, spv::OpUConvert) >= 1 &&
+	      count_opcode(fast.spirv, spv::OpBitcast) >= 1 &&
+	      count_opcode(fast.spirv, spv::OpControlBarrier) == 0);
+	check("c2-convert [coopmat1.conversions=true]: spirv-val passes", validate_spirv("c2_conv_fast", fast.spirv));
+
+	CompileOptions lds_opts;
+	lds_opts.bfloat16 = true;
+	lds_opts.coopmat_conversions = false;
+	auto lds = compile_fixture_ex(linalg_c2_convert_fast_dxil, sizeof(linalg_c2_convert_fast_dxil), lds_opts);
+	check("c2-convert [coopmat1.conversions=false]: succeeds via LDS fallback", lds.res == DXIL_SPV_SUCCESS);
+	check("c2-convert [coopmat1.conversions=false]: emits LDS barriers and zero ConvertUseEXT/TransposeEXT",
+	      !has_capability(lds.spirv, spv::CapabilityCooperativeMatrixConversionsEXT) &&
+	      count_opcode(lds.spirv, spv::OpCooperativeMatrixConvertUseEXT) == 0 &&
+	      count_decoration(lds.spirv, spv::DecorationCooperativeMatrixTransposeEXT) == 0 &&
+	      count_opcode(lds.spirv, spv::OpControlBarrier) >= 16);
+	check("c2-convert [coopmat1.conversions=false]: spirv-val passes", validate_spirv("c2_conv_lds_fb", lds.spirv));
+}
+
+static void test_c2_copy_convert_lds_transpose()
+{
+	CompileOptions opts;
+	opts.coopmat_conversions = true;
+	auto r = compile_fixture_ex(linalg_c2_convert_lds_transpose_dxil, sizeof(linalg_c2_convert_lds_transpose_dxil), opts);
+	check("c2-convert-lds-transpose: succeeds for Wave A->B, Wave Acc[I8]->Acc[F32], and TG A->B",
+	      r.res == DXIL_SPV_SUCCESS);
+	check("c2-convert-lds-transpose: emits LDS barriers, loads/stores, and I8->F32 OpConvertSToF",
+	      count_opcode(r.spirv, spv::OpControlBarrier) == 6 &&
+	      count_opcode(r.spirv, spv::OpCooperativeMatrixLoadKHR) == 3 &&
+	      count_opcode(r.spirv, spv::OpCooperativeMatrixStoreKHR) == 6 &&
+	      count_opcode(r.spirv, spv::OpConvertSToF) >= 1 &&
+	      count_decoration(r.spirv, spv::DecorationCooperativeMatrixTransposeEXT) == 0);
+	check("c2-convert-lds-transpose: spirv-val passes", validate_spirv("c2_conv_lds_t", r.spirv));
+}
+
+static void test_c2_accumulate()
+{
+	CompileOptions fast_opts;
+	fast_opts.bfloat16 = true;
+	fast_opts.coopmat_conversions = true;
+	auto fast = compile_fixture_ex(linalg_c2_accumulate_dxil, sizeof(linalg_c2_accumulate_dxil), fast_opts);
+	check("c2-accumulate [conversions=true]: succeeds for float, int, mixed, and BF16", fast.res == DXIL_SPV_SUCCESS);
+	check("c2-accumulate [conversions=true]: emits OpFAdd, OpIAdd, and zero LDS barriers",
+	      count_opcode(fast.spirv, spv::OpFAdd) == 3 &&
+	      count_opcode(fast.spirv, spv::OpIAdd) == 2 &&
+	      count_opcode(fast.spirv, spv::OpControlBarrier) == 0);
+	check("c2-accumulate [conversions=true]: spirv-val passes", validate_spirv("c2_acc_fast", fast.spirv));
+
+	CompileOptions lds_opts;
+	lds_opts.bfloat16 = true;
+	lds_opts.coopmat_conversions = false;
+	auto lds = compile_fixture_ex(linalg_c2_accumulate_dxil, sizeof(linalg_c2_accumulate_dxil), lds_opts);
+	check("c2-accumulate [conversions=false]: succeeds via LDS fallback", lds.res == DXIL_SPV_SUCCESS);
+	check("c2-accumulate [conversions=false]: emits OpFAdd, OpIAdd, and LDS barriers",
+	      count_opcode(lds.spirv, spv::OpFAdd) == 3 &&
+	      count_opcode(lds.spirv, spv::OpIAdd) == 2 &&
+	      count_opcode(lds.spirv, spv::OpControlBarrier) >= 10);
+	check("c2-accumulate [conversions=false]: spirv-val passes", validate_spirv("c2_acc_lds", lds.spirv));
+}
+
+static void test_c2_negative_rules()
+{
+	CompileOptions opts;
+
+	auto acc2 = compile_fixture_ex(linalg_neg_c2_acc_plus_acc_dxil, sizeof(linalg_neg_c2_acc_plus_acc_dxil), opts);
+	check("BD-549 335 MatrixAccumulate with rhs.use == Acc: refused",
+	      acc2.res != DXIL_SPV_SUCCESS && says(acc2.errors, "use 2 is not legal"));
+
+	auto kmis = compile_fixture_ex(linalg_neg_c2_mul_k_mismatch_dxil, sizeof(linalg_neg_c2_mul_k_mismatch_dxil), opts);
+	check("BD-549 334 MatrixMultiply A.cols != B.rows: refused",
+	      kmis.res != DXIL_SPV_SUCCESS && says(kmis.errors, "inner dimension mismatch"));
+
+	auto smis = compile_fixture_ex(linalg_neg_c2_scope_mismatch_dxil, sizeof(linalg_neg_c2_scope_mismatch_dxil), opts);
+	check("BD-549 322 MatrixMultiplyAccumulate Wave vs ThreadGroup scope mismatch: refused",
+	      smis.res != DXIL_SPV_SUCCESS && says(smis.errors, "mismatched matrix scopes"));
+
+	auto tdim = compile_fixture_ex(linalg_neg_c2_convert_transpose_dim_dxil, sizeof(linalg_neg_c2_convert_transpose_dim_dxil), opts);
+	check("BD-549 324 CopyConvertMatrix transpose dim mismatch: refused",
+	      tdim.res != DXIL_SPV_SUCCESS && says(tdim.errors, "transposed destination shape"));
+}
+
 int main()
 {
 	g_spirv_val = getenv("DXIL_SPV_SPIRV_VAL");
@@ -563,6 +751,13 @@ int main()
 	test_c1_raw_u32_tgsm_roundtrip();
 	test_warp_memory_fixture_reaches_deferred_339();
 	test_bd549_negative_rules();
+
+	test_matrix_multiply_fixture();
+	test_c2_mul_signed_unsigned_and_float();
+	test_c2_copy_convert_fast_and_fallback();
+	test_c2_copy_convert_lds_transpose();
+	test_c2_accumulate();
+	test_c2_negative_rules();
 
 	dxil_spv_end_thread_allocator_context();
 

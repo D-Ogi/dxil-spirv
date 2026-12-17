@@ -97,10 +97,19 @@ private:
 	Vector<LinAlgMatrixType> types;
 };
 
+struct LinAlgLdsScratch
+{
+	spv::Id elem_type = 0;
+	uint32_t total_elems = 0;
+	bool is_workgroup_scope = false;
+	spv::Id var_id = 0;
+};
+
 struct LinAlgState
 {
 	UnorderedMap<const llvm::Module *, LinAlgModuleTypes> module_types;
 	spv::Id u8_array_bda_type = 0;
+	Vector<LinAlgLdsScratch> lds_scratches;
 };
 
 /* Returns true if type is an LLVM struct named dx.types.LinAlgMatrix*. */
