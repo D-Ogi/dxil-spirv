@@ -4952,6 +4952,34 @@ bool Converter::Impl::emit_patch_variables()
 
 	unsigned num_broken_user_rows = 0;
 
+	// Pre-scan explicit user patch rows so any demoted SV with start_row == ~0u
+	// can be placed in an unused patch row without colliding with explicit rows.
+	uint32_t used_patch_row_mask = 0;
+	unsigned next_fallback_row = 0;
+	for (unsigned i = 0; i < patch_node->getNumOperands(); i++)
+	{
+		auto *patch = llvm::cast<llvm::MDNode>(patch_node->getOperand(i));
+		auto sv = static_cast<DXIL::Semantic>(get_constant_metadata(patch, 3));
+		if ((execution_model == spv::ExecutionModelTessellationControl ||
+		     execution_model == spv::ExecutionModelTessellationEvaluation) &&
+		    sv != DXIL::Semantic::TessFactor &&
+		    sv != DXIL::Semantic::InsideTessFactor)
+		{
+			sv = DXIL::Semantic::User;
+		}
+		if (sv != DXIL::Semantic::User)
+			continue;
+
+		auto r = get_constant_metadata(patch, 6);
+		auto sr = get_constant_metadata(patch, 8);
+		if (sr != ~0u)
+		{
+			for (unsigned k = 0; k < r && sr + k < 32; k++)
+				used_patch_row_mask |= 1u << (sr + k);
+			next_fallback_row = std::max<unsigned>(next_fallback_row, sr + r);
+		}
+	}
+
 	for (unsigned i = 0; i < patch_node->getNumOperands(); i++)
 	{
 		auto *patch = llvm::cast<llvm::MDNode>(patch_node->getOperand(i));
@@ -4983,7 +5011,30 @@ bool Converter::Impl::emit_patch_variables()
 		else if (system_value == DXIL::Semantic::InsideTessFactor)
 			rows = 2;
 
-		if (broken_patch_variables && system_value == DXIL::Semantic::User)
+		if (system_value == DXIL::Semantic::User && start_row == ~0u)
+		{
+			unsigned alloc_row = ~0u;
+			for (unsigned cand = 0; cand + rows <= 30; cand++)
+			{
+				uint32_t mask = (rows >= 32) ? ~0u : (((1u << rows) - 1u) << cand);
+				if ((used_patch_row_mask & mask) == 0)
+				{
+					alloc_row = cand;
+					used_patch_row_mask |= mask;
+					break;
+				}
+			}
+			if (alloc_row == ~0u)
+			{
+				alloc_row = next_fallback_row;
+				next_fallback_row += rows;
+			}
+			start_row = alloc_row;
+			if (start_col == ~0u)
+				start_col = 0;
+		}
+
+		if (broken_patch_variables && system_value == DXIL::Semantic::User && start_row != ~0u)
 			num_broken_user_rows = std::max<unsigned>(num_broken_user_rows, start_row + rows);
 
 		auto &meta = patch_elements_meta[element_id];
@@ -5049,12 +5100,11 @@ bool Converter::Impl::emit_patch_variables()
 		}
 		else
 		{
-			// Patch constants are packed together with control point variables,
-			// so we need to apply an offset to make this work in SPIR-V.
-			// The offset is deduced from the control point I/O signature.
-			// TODO: If it's possible to omit trailing CP members in domain shader, we will need to pass this offset
-			// into the compiler.
-			VulkanStageIO vk_io = { start_row + patch_location_offset, start_col, true };
+			// In SPIR-V/Vulkan, tessellation DecorationPatch variables live in an
+			// independent per-patch location space separate from per-vertex control points.
+			// Only MeshEXT DecorationPerPrimitiveEXT outputs share the per-vertex space.
+			uint32_t patch_base = (execution_model == spv::ExecutionModelMeshEXT) ? patch_location_offset : 0;
+			VulkanStageIO vk_io = { start_row + patch_base, start_col, true };
 
 			if (resource_mapping_iface)
 			{
@@ -5169,9 +5219,9 @@ bool Converter::Impl::emit_stage_output_variables()
 	unsigned geometry_cull_count[4] = {};
 	unsigned geometry_clip_cull_elements[4] = {};
 	bool auto_patch_location = patch_location_offset == ~0u &&
-	                           (execution_model == spv::ExecutionModelTessellationControl ||
-	                            execution_model == spv::ExecutionModelMeshEXT);
-	if (auto_patch_location)
+	                           execution_model == spv::ExecutionModelMeshEXT;
+	if (auto_patch_location ||
+	    (patch_location_offset == ~0u && execution_model == spv::ExecutionModelTessellationControl))
 		patch_location_offset = 0;
 
 	for (unsigned i = 0; i < outputs_node->getNumOperands(); i++)
@@ -5201,7 +5251,7 @@ bool Converter::Impl::emit_stage_output_variables()
 			continue;
 		}
 
-		if (auto_patch_location)
+		if (auto_patch_location && start_row != ~0u)
 			patch_location_offset = std::max(patch_location_offset, start_row + rows);
 
 		spv::Id type_id = get_type_id(effective_element_type, rows, cols);
@@ -6241,9 +6291,8 @@ bool Converter::Impl::emit_stage_input_variables()
 
 	unsigned clip_distance_count = 0;
 	unsigned cull_distance_count = 0;
-	bool auto_patch_location = patch_location_offset == ~0u &&
-	                           execution_model == spv::ExecutionModelTessellationEvaluation;
-	if (auto_patch_location)
+	if (patch_location_offset == ~0u &&
+	    execution_model == spv::ExecutionModelTessellationEvaluation)
 		patch_location_offset = 0;
 
 	for (unsigned i = 0; i < inputs_node->getNumOperands(); i++)
@@ -6291,9 +6340,6 @@ bool Converter::Impl::emit_stage_input_variables()
 			input_elements_meta[element_id] = { 0, actual_element_type, 0, system_value };
 			continue;
 		}
-
-		if (auto_patch_location)
-			patch_location_offset = std::max(patch_location_offset, start_row + rows);
 
 		// For HS <-> DS, ignore system values.
 		// Allow certain system values that are synthesized however.
@@ -8638,8 +8684,8 @@ void Converter::Impl::emit_patch_output_lowering(CFGNode *bb)
 
 		auto rows = get_constant_metadata(patch, 6);
 		auto cols = get_constant_metadata(patch, 7);
-		auto start_row = get_constant_metadata(patch, 8);
-		auto start_col = get_constant_metadata(patch, 9);
+		auto start_row = meta.start_row;
+		auto start_col = meta.start_col;
 
 		assert(meta.id);
 
