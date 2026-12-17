@@ -941,6 +941,8 @@ struct Converter::Impl
 		bool wmma_fp8 = false;
 		bool nv_cooperative_matrix2_conversions = false;
 		OptionCooperativeMatrixMaintenance1Support coopmat1 = {};
+		bool linear_algebra = false;
+		bool bfloat16 = false;
 		bool ssbo_wraps_32bit_before_robustness = false;
 		bool raw_access_chain_wraps_32bit_before_robustness = false;
 		struct

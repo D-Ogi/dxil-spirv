@@ -521,6 +521,8 @@ typedef enum dxil_spv_option
 	DXIL_SPV_OPTION_SAMPLE_COUNT_CENTER_PATTERN_BIT = 64,
 	DXIL_SPV_OPTION_MIRROR_POSITION_OUTPUT_LOCATION = 65,
 	DXIL_SPV_OPTION_DEBUG_BREAK_BEHAVIOR = 66,
+	DXIL_SPV_OPTION_LINEAR_ALGEBRA_SUPPORT = 67,
+	DXIL_SPV_OPTION_BFLOAT16_SUPPORT = 68,
 	DXIL_SPV_OPTION_INT_MAX = 0x7fffffff
 } dxil_spv_option;
 
@@ -1017,6 +1019,22 @@ typedef struct dxil_spv_option_debug_break_behavior
 	dxil_spv_option_base base;
 	dxil_spv_debug_break_behavior behavior;
 } dxil_spv_option_debug_break_behavior;
+
+/* Shader model 6.10 Linear Algebra. Off by default: with it off the translator refuses the opcode range, as it
+ * did before any of it was written. */
+typedef struct dxil_spv_option_linear_algebra_support
+{
+	dxil_spv_option_base base;
+	dxil_spv_bool enabled;
+} dxil_spv_option_linear_algebra_support;
+
+/* VK_KHR_shader_bfloat16. The BFLOAT16 components of a Linear Algebra matrix need it, and the type stands on its
+ * own, so the engine turns it on separately. Off by default. */
+typedef struct dxil_spv_option_bfloat16_support
+{
+	dxil_spv_option_base base;
+	dxil_spv_bool enabled;
+} dxil_spv_option_bfloat16_support;
 
 /* Gets the ABI version used to build this library. Used to detect API/ABI mismatches. */
 DXIL_SPV_PUBLIC_API void dxil_spv_get_version(unsigned *major, unsigned *minor, unsigned *patch);

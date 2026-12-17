@@ -30,6 +30,7 @@
 #include "opcodes/dxil/dxil_common.hpp"
 #include "opcodes/dxil/dxil_compute.hpp"
 #include "opcodes/dxil/dxil_geometry.hpp"
+#include "opcodes/dxil/dxil_linalg.hpp"
 #include "opcodes/dxil/dxil_pixel_ops.hpp"
 #include "opcodes/dxil/dxil_resources.hpp"
 #include "opcodes/dxil/dxil_sampling.hpp"
@@ -498,6 +499,13 @@ bool emit_dxil_instruction(Converter::Impl &impl, const llvm::CallInst *instruct
 		if (opcode >= uint32_t(DXIL::Op::LinAlgMatrixMultiplyAccumulate) &&
 		    opcode <= uint32_t(DXIL::Op::LinAlgVectorAccumulateToDescriptor))
 		{
+			// The matrix types of the call are read and checked before the refusal, so that a module with an
+			// illegal type is refused for that reason and not for the missing translation. The runtime refuses
+			// no illegal scope or use: it removes the device with no message (DEFECTS.md BD-549), so this is
+			// the only place that can say what is wrong.
+			if (impl.options.linear_algebra && !validate_linalg_instruction(impl, instruction, opcode))
+				return false;
+
 			LOGE("DXIL 1.10 Linear Algebra opcode %u is not implemented yet.\n", opcode);
 			return false;
 		}

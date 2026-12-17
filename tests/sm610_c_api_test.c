@@ -40,6 +40,27 @@ int main(void)
 		return 1;
 	}
 
-	printf("PASS: sm610_c_api_test (4 checks, 0 failures)\n");
+	{
+		dxil_spv_option_linear_algebra_support la_opt;
+		dxil_spv_option_bfloat16_support bf16_opt;
+
+		la_opt.base.type = DXIL_SPV_OPTION_LINEAR_ALGEBRA_SUPPORT;
+		la_opt.enabled = DXIL_SPV_TRUE;
+		bf16_opt.base.type = DXIL_SPV_OPTION_BFLOAT16_SUPPORT;
+		bf16_opt.enabled = DXIL_SPV_TRUE;
+
+		if (dxil_spv_converter_supports_option(la_opt.base.type) != DXIL_SPV_TRUE)
+		{
+			fprintf(stderr, "FAIL: DXIL_SPV_OPTION_LINEAR_ALGEBRA_SUPPORT not supported\n");
+			return 1;
+		}
+		if (dxil_spv_converter_supports_option(bf16_opt.base.type) != DXIL_SPV_TRUE)
+		{
+			fprintf(stderr, "FAIL: DXIL_SPV_OPTION_BFLOAT16_SUPPORT not supported\n");
+			return 1;
+		}
+	}
+
+	printf("PASS: sm610_c_api_test (6 checks, 0 failures)\n");
 	return 0;
 }

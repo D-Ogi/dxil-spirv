@@ -11306,6 +11306,20 @@ void Converter::Impl::set_option(const OptionBase &cap)
 		break;
 	}
 
+	case Option::LinearAlgebraSupport:
+	{
+		auto &linalg = static_cast<const OptionLinearAlgebraSupport &>(cap);
+		options.linear_algebra = linalg.enabled;
+		break;
+	}
+
+	case Option::Bfloat16Support:
+	{
+		auto &bf16 = static_cast<const OptionBfloat16Support &>(cap);
+		options.bfloat16 = bf16.enabled;
+		break;
+	}
+
 	default:
 		break;
 	}

@@ -1709,6 +1709,24 @@ dxil_spv_result dxil_spv_converter_add_option(dxil_spv_converter converter, cons
 		break;
 	}
 
+	case DXIL_SPV_OPTION_LINEAR_ALGEBRA_SUPPORT:
+	{
+		OptionLinearAlgebraSupport helper;
+		auto *linalg = reinterpret_cast<const dxil_spv_option_linear_algebra_support *>(option);
+		helper.enabled = linalg->enabled == DXIL_SPV_TRUE;
+		converter->options.emplace_back(duplicate(helper));
+		break;
+	}
+
+	case DXIL_SPV_OPTION_BFLOAT16_SUPPORT:
+	{
+		OptionBfloat16Support helper;
+		auto *bf16 = reinterpret_cast<const dxil_spv_option_bfloat16_support *>(option);
+		helper.enabled = bf16->enabled == DXIL_SPV_TRUE;
+		converter->options.emplace_back(duplicate(helper));
+		break;
+	}
+
 	case DXIL_SPV_OPTION_VIEW_INSTANCING:
 	{
 		OptionViewInstancing helper;

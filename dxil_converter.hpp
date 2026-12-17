@@ -299,6 +299,8 @@ enum class Option : uint32_t
 	SampleCountCenterPatternBit = 64,
 	MirrorPositionOutputLocation = 65,
 	DebugBreakBehavior = 66,
+	LinearAlgebraSupport = 67,
+	Bfloat16Support = 68,
 	Count
 };
 
@@ -1059,6 +1061,30 @@ struct OptionDebugBreakBehavior : OptionBase
 	}
 
 	DebugBreakBehavior behavior = DebugBreakBehavior::Default;
+};
+
+// Shader model 6.10 Linear Algebra. With this option off the translator refuses the opcode range, which is what
+// it did before the translator existed, so a module that uses it fails in the same way as before.
+struct OptionLinearAlgebraSupport : OptionBase
+{
+	OptionLinearAlgebraSupport()
+	    : OptionBase(Option::LinearAlgebraSupport)
+	{
+	}
+
+	bool enabled = false;
+};
+
+// VK_KHR_shader_bfloat16. The Linear Algebra matrix of BFLOAT16 components needs it, and the type and its dot
+// product stand on their own, so this is an option of its own and not a part of the one above.
+struct OptionBfloat16Support : OptionBase
+{
+	OptionBfloat16Support()
+	    : OptionBase(Option::Bfloat16Support)
+	{
+	}
+
+	bool enabled = false;
 };
 
 struct DescriptorTableEntry

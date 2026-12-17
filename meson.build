@@ -75,6 +75,7 @@ dxil_spirv_src = [
   'opcodes/dxil/dxil_arithmetic.cpp',
   'opcodes/dxil/dxil_pixel_ops.cpp',
   'opcodes/dxil/dxil_geometry.cpp',
+  'opcodes/dxil/dxil_linalg.cpp',
   'opcodes/dxil/dxil_tessellation.cpp',
   'opcodes/dxil/dxil_waveops.cpp',
   'opcodes/dxil/dxil_sampling.cpp',
@@ -159,6 +160,13 @@ if not meson.is_subproject()
     dependencies : [ dxil_spirv_dep ],
     override_options : [ 'cpp_std=' + dxil_spirv_cpp_std ])
   test('sm610-baseline', sm610_baseline_test, timeout : 60)
+
+  sm610_linalg_test = executable('sm610_linalg_test',
+    'tests/sm610_linalg_test.cpp',
+    include_directories : [ dxil_spirv_include_dirs ],
+    dependencies : [ dxil_spirv_dep ],
+    override_options : [ 'cpp_std=' + dxil_spirv_cpp_std ])
+  test('sm610-linalg', sm610_linalg_test, timeout : 60)
 
   coopmat_scope_test = executable('coopmat_scope_test',
     'tests/coopmat_scope_test.cpp',

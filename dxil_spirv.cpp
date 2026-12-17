@@ -199,6 +199,8 @@ static void print_help()
 	     "\t[--extended-robustness]\n"
 	     "\t[--vkmm]\n"
 	     "\t[--full-wmma <fp8> <nv-coopmat2>]\n"
+	     "\t[--linear-algebra]\n"
+	     "\t[--bfloat16]\n"
 	     "\t[--shader-quirk <index>]\n"
 	     "\t[--non-semantic]\n"
 	     "\t[--mixed-float-dot-product]\n"
@@ -270,6 +272,8 @@ struct Arguments
 	bool vkmm = false;
 	bool wmma_fp8 = false;
 	bool wmma_coopmat_maint1 = false;
+	bool linear_algebra = false;
+	bool bfloat16 = false;
 	bool non_semantic = false;
 	bool mixed_float_dot_product = false;
 	bool legacy_structurizer = false;
@@ -929,6 +933,8 @@ int main(int argc, char **argv)
 		args.wmma_fp8 = parser.next_uint() != 0;
 		args.wmma_coopmat_maint1 = parser.next_uint() != 0;
 	});
+	cbs.add("--linear-algebra", [&](CLIParser &) { args.linear_algebra = true; });
+	cbs.add("--bfloat16", [&](CLIParser &) { args.bfloat16 = true; });
 	cbs.add("--shader-quirk", [&](CLIParser &parser) {
 		args.quirks.push_back(dxil_spv_shader_quirk(parser.next_uint()));
 	});
@@ -1328,6 +1334,20 @@ int main(int argc, char **argv)
 		dxil_spv_option_float8_support wmma = {
 			{ DXIL_SPV_OPTION_FLOAT8_SUPPORT }, args.wmma_fp8, DXIL_SPV_FALSE };
 		dxil_spv_converter_add_option(converter, &wmma.base);
+	}
+
+	if (args.linear_algebra)
+	{
+		dxil_spv_option_linear_algebra_support linalg = {
+			{ DXIL_SPV_OPTION_LINEAR_ALGEBRA_SUPPORT }, DXIL_SPV_TRUE };
+		dxil_spv_converter_add_option(converter, &linalg.base);
+	}
+
+	if (args.bfloat16)
+	{
+		dxil_spv_option_bfloat16_support bf16 = {
+			{ DXIL_SPV_OPTION_BFLOAT16_SUPPORT }, DXIL_SPV_TRUE };
+		dxil_spv_converter_add_option(converter, &bf16.base);
 	}
 
 	if (args.wmma_coopmat_maint1)
