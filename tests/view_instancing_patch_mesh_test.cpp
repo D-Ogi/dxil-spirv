@@ -10,6 +10,12 @@
 #define _CRT_SECURE_NO_WARNINGS
 #define DXIL_SPV_ENABLE_EXPERIMENTAL_MULTIVIEW
 #include "dxil_spirv_c.h"
+#include "dxil_converter.hpp"
+#include "dxil_parser.hpp"
+#include "llvm_bitcode_parser.hpp"
+#include "spirv_module.hpp"
+#include "bc/metadata.hpp"
+#include "bc/value.hpp"
 #include "spirv.hpp"
 #include "view_instancing_patch_mesh_fixture.h"
 
@@ -95,6 +101,17 @@ struct SpirvIoScan
 	unsigned output_builtin_position = 0;
 	unsigned output_builtin_cull_prim = 0;
 	unsigned per_primitive_vars = 0;
+
+	bool has_patch_location = false;
+	uint32_t min_patch_location = ~0u;
+	uint32_t max_patch_location = 0;
+	bool has_per_primitive_location = false;
+	uint32_t min_per_primitive_location = ~0u;
+	uint32_t max_per_primitive_location = 0;
+	bool has_invalid_component = false;
+	unsigned patch_location_offset = ~0u;
+	std::unordered_set<uint32_t> patch_locations;
+	std::unordered_set<uint32_t> vertex_locations;
 };
 
 static SpirvIoScan scan_spirv_io(const void *data, size_t size)
@@ -108,7 +125,8 @@ static SpirvIoScan scan_spirv_io(const void *data, size_t size)
 
 	std::unordered_map<uint32_t, uint32_t> var_storage;
 	std::unordered_map<uint32_t, uint32_t> var_builtin;
-	std::unordered_set<uint32_t> var_has_location;
+	std::unordered_map<uint32_t, uint32_t> var_location;
+	std::unordered_map<uint32_t, uint32_t> var_component;
 	std::unordered_set<uint32_t> var_is_patch;
 	std::unordered_set<uint32_t> var_is_per_primitive;
 
@@ -132,8 +150,10 @@ static SpirvIoScan scan_spirv_io(const void *data, size_t size)
 			uint32_t dec = w[i + 2];
 			if (dec == spv::DecorationBuiltIn && wc >= 4)
 				var_builtin[target] = w[i + 3];
-			else if (dec == spv::DecorationLocation)
-				var_has_location.insert(target);
+			else if (dec == spv::DecorationLocation && wc >= 4)
+				var_location[target] = w[i + 3];
+			else if (dec == spv::DecorationComponent && wc >= 4)
+				var_component[target] = w[i + 3];
 			else if (dec == spv::DecorationPatch)
 				var_is_patch.insert(target);
 			else if (dec == spv::DecorationPerPrimitiveEXT)
@@ -149,16 +169,41 @@ static SpirvIoScan scan_spirv_io(const void *data, size_t size)
 		uint32_t sc = kv.second;
 		bool is_patch = var_is_patch.count(id) != 0;
 		bool is_per_prim = var_is_per_primitive.count(id) != 0;
-		bool has_loc = var_has_location.count(id) != 0;
+		auto loc_it = var_location.find(id);
+		auto comp_it = var_component.find(id);
+		bool has_loc = loc_it != var_location.end();
 		auto bi_it = var_builtin.find(id);
 
+		if (comp_it != var_component.end() && comp_it->second > 3)
+			s.has_invalid_component = true;
+
 		if (is_per_prim)
+		{
 			s.per_primitive_vars++;
+			if (has_loc)
+			{
+				uint32_t loc = loc_it->second;
+				s.has_per_primitive_location = true;
+				if (loc < s.min_per_primitive_location)
+					s.min_per_primitive_location = loc;
+				if (loc > s.max_per_primitive_location)
+					s.max_per_primitive_location = loc;
+			}
+		}
 
 		if (is_patch)
 		{
 			if (has_loc)
+			{
+				uint32_t loc = loc_it->second;
 				s.patch_location_vars++;
+				s.has_patch_location = true;
+				if (loc < s.min_patch_location)
+					s.min_patch_location = loc;
+				if (loc > s.max_patch_location)
+					s.max_patch_location = loc;
+				s.patch_locations.insert(loc);
+			}
 			if (bi_it != var_builtin.end())
 			{
 				if (bi_it->second == spv::BuiltInLayer)
@@ -172,6 +217,11 @@ static SpirvIoScan scan_spirv_io(const void *data, size_t size)
 				else if (bi_it->second == spv::BuiltInTessLevelInner)
 					s.patch_builtin_tess_inner++;
 			}
+		}
+		else if (!is_per_prim && has_loc &&
+		         (sc == spv::StorageClassOutput || sc == spv::StorageClassInput))
+		{
+			s.vertex_locations.insert(loc_it->second);
 		}
 
 		if (sc == spv::StorageClassOutput && bi_it != var_builtin.end())
@@ -190,12 +240,13 @@ static SpirvIoScan scan_spirv_io(const void *data, size_t size)
 	return s;
 }
 
-static bool compile_shader(const char *tag, const uint8_t *dxil, size_t dxil_size,
-                           bool enable_view_instancing, bool last_pre_raster,
-                           SpirvIoScan &out_scan)
+static bool compile_shader_ex(const char *tag, const uint8_t *blob_bytes, size_t blob_size,
+                              bool is_dxbc, bool enable_view_instancing, bool last_pre_raster,
+                              SpirvIoScan &out_scan)
 {
+	(void)is_dxbc;
 	dxil_spv_parsed_blob blob = nullptr;
-	if (dxil_spv_parse_dxil_blob(dxil, dxil_size, &blob) != DXIL_SPV_SUCCESS)
+	if (dxil_spv_parse_dxil_blob(blob_bytes, blob_size, &blob) != DXIL_SPV_SUCCESS)
 		return false;
 
 	dxil_spv_converter conv = nullptr;
@@ -223,15 +274,127 @@ static bool compile_shader(const char *tag, const uint8_t *dxil, size_t dxil_siz
 	if (ok)
 	{
 		dxil_spv_compiled_spirv spv = {};
+		unsigned offset = ~0u;
 		ok = (dxil_spv_converter_get_compiled_spirv(conv, &spv) == DXIL_SPV_SUCCESS) &&
 		     validate_spirv(tag, spv.data, spv.size);
 		if (ok)
+		{
 			out_scan = scan_spirv_io(spv.data, spv.size);
+			if (dxil_spv_converter_get_patch_location_offset(conv, &offset) == DXIL_SPV_SUCCESS)
+				out_scan.patch_location_offset = offset;
+		}
 	}
 
 	dxil_spv_converter_free(conv);
 	dxil_spv_parsed_blob_free(blob);
 	return ok;
+}
+
+static bool compile_shader(const char *tag, const uint8_t *dxil, size_t dxil_size,
+                           bool enable_view_instancing, bool last_pre_raster,
+                           SpirvIoScan &out_scan)
+{
+	return compile_shader_ex(tag, dxil, dxil_size, false, enable_view_instancing, last_pre_raster, out_scan);
+}
+
+static bool test_unassigned_patch_start_row_guard(SpirvIoScan &out_scan)
+{
+	dxil_spv::DXILContainerParser container;
+	if (!container.parse_container(hs_patch_sv_dxil, sizeof(hs_patch_sv_dxil), false))
+		return false;
+
+	dxil_spv::LLVMBCParser bc_parser;
+	if (!bc_parser.parse(container.get_blob().data(), container.get_blob().size()))
+		return false;
+
+	auto &mod = bc_parser.get_module();
+	auto *entry_points = mod.getNamedMetadata("dx.entryPoints");
+	if (!entry_points || entry_points->getNumOperands() == 0)
+		return false;
+	auto *ep = entry_points->getOperand(0);
+	if (ep->getOperand(2).get_metadata_kind() != LLVMBC::MetadataKind::Node)
+		return false;
+	auto *sig = static_cast<LLVMBC::MDNode *>(&ep->getOperand(2));
+	if (sig->getOperand(2).get_metadata_kind() != LLVMBC::MetadataKind::Node)
+		return false;
+	auto *patch_node = static_cast<LLVMBC::MDNode *>(&sig->getOperand(2));
+
+	/* Replace start_row and start_col on SV_RenderTargetArrayIndex with ~0u using
+	 * fresh ConstantAsMetadata objects (never mutating shared constant metadata). */
+	dxil_spv::Vector<LLVMBC::ConstantAsMetadata> fresh_meta;
+	fresh_meta.reserve(2);
+	bool mutated = false;
+	for (unsigned i = 0; i < patch_node->getNumOperands(); i++)
+	{
+		if (patch_node->getOperand(i).get_metadata_kind() != LLVMBC::MetadataKind::Node)
+			continue;
+		auto *patch = static_cast<LLVMBC::MDNode *>(&patch_node->getOperand(i));
+		if (patch->getOperand(1).get_metadata_kind() != LLVMBC::MetadataKind::String)
+			continue;
+		auto *name_md = static_cast<LLVMBC::MDString *>(&patch->getOperand(1));
+		if (name_md->getString() == "SV_RenderTargetArrayIndex")
+		{
+			auto *sr_md = static_cast<LLVMBC::ConstantAsMetadata *>(&patch->getOperand(8));
+			auto *sc_md = static_cast<LLVMBC::ConstantAsMetadata *>(&patch->getOperand(9));
+			fresh_meta.emplace_back(sr_md->getParent(),
+			                        LLVMBC::ConstantInt::get(sr_md->getValue()->getType(), ~0u));
+			fresh_meta.emplace_back(sc_md->getParent(),
+			                        LLVMBC::ConstantInt::get(sc_md->getValue()->getType(), ~0u));
+			dxil_spv::Vector<LLVMBC::MDOperand *> new_ops;
+			new_ops.reserve(patch->getNumOperands());
+			for (unsigned j = 0; j < patch->getNumOperands(); j++)
+			{
+				if (j == 8)
+					new_ops.push_back(&fresh_meta[0]);
+				else if (j == 9)
+					new_ops.push_back(&fresh_meta[1]);
+				else
+					new_ops.push_back(&patch->getOperand(j));
+			}
+			*patch = LLVMBC::MDNode(patch->getParent(), std::move(new_ops));
+			mutated = true;
+			break;
+		}
+	}
+	if (!mutated)
+		return false;
+
+	dxil_spv::SPIRVModule spv_module;
+	dxil_spv::Converter conv(bc_parser, nullptr, spv_module);
+	auto converted = conv.convert_entry_point();
+	if (!converted.entry.entry)
+		return false;
+
+	{
+		dxil_spv::CFGStructurizer structurizer(converted.entry.entry, *converted.node_pool, spv_module);
+		spv_module.set_entry_build_point(converted.entry.func);
+		if (converted.entry.is_structured)
+			structurizer.run_trivial();
+		else
+			structurizer.run_structurizer();
+		spv_module.emit_entry_point_function_body(structurizer);
+	}
+	for (auto &leaf : converted.leaf_functions)
+	{
+		dxil_spv::CFGStructurizer structurizer(leaf.entry, *converted.node_pool, spv_module);
+		spv_module.set_entry_build_point(leaf.func);
+		if (leaf.is_structured)
+			structurizer.run_trivial();
+		else
+			structurizer.run_structurizer();
+		spv_module.emit_leaf_function_body(leaf.func, structurizer);
+	}
+
+	dxil_spv::Vector<uint32_t> spirv;
+	if (!spv_module.finalize_spirv(spirv))
+		return false;
+
+	if (!validate_spirv("hs_unassigned_start_row", spirv.data(), spirv.size() * sizeof(uint32_t)))
+		return false;
+
+	out_scan = scan_spirv_io(spirv.data(), spirv.size() * sizeof(uint32_t));
+	out_scan.patch_location_offset = conv.get_patch_location_offset();
+	return true;
 }
 
 static void run_tests()
@@ -308,6 +471,64 @@ static void run_tests()
 		check("ms_signed_rt_vp_vi_builtins",
 		      s.output_builtin_layer == 1 && s.output_builtin_viewport == 1 && s.output_builtin_cull_prim == 1);
 		check("ms_signed_rt_vp_vi_per_primitive", s.per_primitive_vars == 3);
+	}
+
+	/* 7. High-register HS+DS pair (32 control-point rows Location 0..31 + patch constants &
+	 *    demoted SVs starting at DecorationPatch Location 0) under View Instancing:
+	 *    DecorationPatch must stay in its own per-patch namespace (< 30, overlapping CP Location 0)
+	 *    and pass spirv-val. */
+	{
+		SpirvIoScan hs_s = {}, ds_s = {};
+		check("hs_high_reg_vi_compile_and_val",
+		      compile_shader("hs_high_reg_vi", hs_high_reg_dxil, sizeof(hs_high_reg_dxil), true, false, hs_s));
+		check("hs_high_reg_vi_patch_offset_zero", hs_s.patch_location_offset == 0);
+		check("hs_high_reg_vi_patch_locs_under_30",
+		      hs_s.has_patch_location && hs_s.min_patch_location == 0 && hs_s.max_patch_location < 30);
+		check("hs_high_reg_vi_overlaps_cp_loc0",
+		      hs_s.vertex_locations.count(0) == 1 && hs_s.patch_locations.count(0) == 1);
+		check("hs_high_reg_vi_no_invalid_builtins",
+		      hs_s.patch_builtin_layer == 0 && hs_s.patch_builtin_viewport == 0 && hs_s.patch_builtin_position == 0);
+
+		check("ds_high_reg_vi_compile_and_val",
+		      compile_shader("ds_high_reg_vi", ds_high_reg_dxil, sizeof(ds_high_reg_dxil), true, true, ds_s));
+		check("ds_high_reg_vi_patch_offset_zero", ds_s.patch_location_offset == 0);
+		check("ds_high_reg_vi_patch_locs_under_30",
+		      ds_s.has_patch_location && ds_s.min_patch_location == 0 && ds_s.max_patch_location < 30);
+		check("ds_high_reg_vi_matches_hs_patch_locs", hs_s.patch_locations == ds_s.patch_locations);
+		check("ds_high_reg_vi_overlaps_cp_loc0",
+		      ds_s.vertex_locations.count(0) == 1 && ds_s.patch_locations.count(0) == 1);
+	}
+
+	/* 8. MeshEXT shader: DecorationPerPrimitiveEXT user outputs MUST still offset past per-vertex outputs. */
+	{
+		SpirvIoScan ms_s = {};
+		check("ms_per_prim_offset_vi_compile_and_val",
+		      compile_shader("ms_per_prim_vi", ms_per_prim_offset_dxil, sizeof(ms_per_prim_offset_dxil),
+		                     true, true, ms_s));
+		check("ms_per_prim_offset_nonzero", ms_s.patch_location_offset == 3);
+		check("ms_per_prim_locs_offset_past_vertex",
+		      ms_s.has_per_primitive_location && ms_s.min_per_primitive_location >= 3 &&
+		      ms_s.vertex_locations.count(1) == 1 && ms_s.vertex_locations.count(2) == 1);
+	}
+
+	/* 9. DXBC hs_5_0 with SV_Position control point (start_row == ~0u in dxbc-spirv) + patch constants. */
+	{
+		SpirvIoScan hs50_s = {};
+		check("hs50_dxbc_patch_sv_compile_and_val",
+		      compile_shader_ex("hs50_patch_sv", hs50_patch_sv_dxbc, sizeof(hs50_patch_sv_dxbc),
+		                        true, true, false, hs50_s));
+		check("hs50_dxbc_patch_offset_zero", hs50_s.patch_location_offset == 0);
+		check("hs50_dxbc_patch_locs_under_30",
+		      hs50_s.has_patch_location && hs50_s.max_patch_location < 30);
+	}
+
+	/* 10. Demoted patch SV with start_row == ~0u and start_col == ~0u allocates unused row < 30. */
+	{
+		SpirvIoScan u_s = {};
+		check("hs_unassigned_start_row_compile_and_val", test_unassigned_patch_start_row_guard(u_s));
+		check("hs_unassigned_start_row_valid_loc_and_comp",
+		      u_s.has_patch_location && u_s.max_patch_location < 30 &&
+		      !u_s.has_invalid_component && u_s.patch_location_vars == 3);
 	}
 
 	dxil_spv_end_thread_allocator_context();
