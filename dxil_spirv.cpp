@@ -145,6 +145,7 @@ static void print_help()
 	     "\t[--validate]\n"
 	     "\t[--entry name]\n"
 	     "\t[--debug-all-entry-points]\n"
+	     "\t[--emit-source-name]\n"
 	     "\t[--root-constant space binding word_offset word_count]\n"
 	     "\t[--root-constant-inline-ubo set binding]\n"
 	     "\t[--vertex-input semantic location]\n"
@@ -160,6 +161,7 @@ static void print_help()
 	     "\t[--bindless-cbv-as-ssbo]\n"
 	     "\t[--ssbo-uav]\n"
 	     "\t[--ssbo-srv]\n"
+	     "\t[--ssbo-scalar]\n"
 	     "\t[--ssbo-rtas]\n"
 	     "\t[--input-attachments]\n"
 	     "\t[--ssbo-alignment <align>]\n"
@@ -197,6 +199,8 @@ static void print_help()
 	     "\t[--extended-robustness]\n"
 	     "\t[--vkmm]\n"
 	     "\t[--full-wmma <fp8> <nv-coopmat2>]\n"
+	     "\t[--linear-algebra]\n"
+	     "\t[--bfloat16]\n"
 	     "\t[--shader-quirk <index>]\n"
 	     "\t[--non-semantic]\n"
 	     "\t[--mixed-float-dot-product]\n"
@@ -206,7 +210,9 @@ static void print_help()
 	     "\t[--view-instance-to-viewport-spec-id <id>]\n"
 	     "\t[--view-index-to-view-instance-spec-id <id>]\n"
 	     "\t[--meta-descriptor descriptor kind set binding]\n"
-	     "\t[--ray-query-force-opacity-micromap]\n");
+	     "\t[--ray-query-force-opacity-micromap]\n"
+	     "\t[--disable-feed-rasterizer]\n"
+	     "\t[--legacy-structurizer]\n");
 }
 
 struct MetaDescriptor
@@ -231,6 +237,8 @@ struct Arguments
 	bool dual_source_blending = false;
 	bool debug_all_entry_points = false;
 	bool storage_input_output_16bit = false;
+	bool emit_source_name = false;
+	bool can_feed_rasterizer = true;
 	std::vector<unsigned> swizzles;
 
 	unsigned root_constant_inline_ubo_desc_set = 0;
@@ -263,9 +271,12 @@ struct Arguments
 	bool extended_robustness = false;
 	bool vkmm = false;
 	bool wmma_fp8 = false;
-	bool wmma_nv_coopmat2 = false;
+	bool wmma_coopmat_maint1 = false;
+	bool linear_algebra = false;
+	bool bfloat16 = false;
 	bool non_semantic = false;
 	bool mixed_float_dot_product = false;
+	bool legacy_structurizer = false;
 	std::vector<dxil_spv_shader_quirk> quirks;
 
 	unsigned ssbo_alignment = 1;
@@ -347,6 +358,7 @@ struct Remapper
 
 	bool ssbo_uav = false;
 	bool ssbo_srv = false;
+	bool ssbo_scalar = false;
 	bool ssbo_rtas = false;
 	bool input_attachments = false;
 };
@@ -437,7 +449,10 @@ static dxil_spv_bool remap_srv(void *userdata, const dxil_spv_d3d_binding *bindi
 			if (binding->kind == DXIL_SPV_RESOURCE_KIND_STRUCTURED_BUFFER ||
 			    binding->kind == DXIL_SPV_RESOURCE_KIND_RAW_BUFFER)
 			{
-				vk_binding->buffer_binding.descriptor_type = DXIL_SPV_VULKAN_DESCRIPTOR_TYPE_SSBO;
+				if (remapper->ssbo_scalar)
+					vk_binding->buffer_binding.descriptor_type = DXIL_SPV_VULKAN_DESCRIPTOR_TYPE_SSBO_SCALAR_ALIGNED;
+				else
+					vk_binding->buffer_binding.descriptor_type = DXIL_SPV_VULKAN_DESCRIPTOR_TYPE_SSBO;
 			}
 		}
 
@@ -520,7 +535,10 @@ static dxil_spv_bool remap_uav(void *userdata, const dxil_spv_uav_d3d_binding *b
 			if (binding->d3d_binding.kind == DXIL_SPV_RESOURCE_KIND_STRUCTURED_BUFFER ||
 			    binding->d3d_binding.kind == DXIL_SPV_RESOURCE_KIND_RAW_BUFFER)
 			{
-				vk_binding->buffer_binding.descriptor_type = DXIL_SPV_VULKAN_DESCRIPTOR_TYPE_SSBO;
+				if (remapper->ssbo_scalar)
+					vk_binding->buffer_binding.descriptor_type = DXIL_SPV_VULKAN_DESCRIPTOR_TYPE_SSBO_SCALAR_ALIGNED;
+				else
+					vk_binding->buffer_binding.descriptor_type = DXIL_SPV_VULKAN_DESCRIPTOR_TYPE_SSBO;
 			}
 		}
 
@@ -813,6 +831,7 @@ int main(int argc, char **argv)
 	cbs.add("--bindless-cbv-as-ssbo", [&](CLIParser &) { args.bindless_cbv_as_ssbo = true; });
 	cbs.add("--ssbo-uav", [&](CLIParser &) { remapper.ssbo_uav = true; });
 	cbs.add("--ssbo-srv", [&](CLIParser &) { remapper.ssbo_srv = true; });
+	cbs.add("--ssbo-scalar", [&](CLIParser &) { remapper.ssbo_scalar = true; });
 	cbs.add("--ssbo-rtas", [&](CLIParser &) { remapper.ssbo_rtas = true; });
 	cbs.add("--input-attachments", [&](CLIParser &) { remapper.input_attachments = true; });
 	cbs.add("--ssbo-alignment", [&](CLIParser &parser) { args.ssbo_alignment = parser.next_uint(); });
@@ -912,8 +931,10 @@ int main(int argc, char **argv)
 	});
 	cbs.add("--full-wmma", [&](CLIParser &parser) {
 		args.wmma_fp8 = parser.next_uint() != 0;
-		args.wmma_nv_coopmat2 = parser.next_uint() != 0;
+		args.wmma_coopmat_maint1 = parser.next_uint() != 0;
 	});
+	cbs.add("--linear-algebra", [&](CLIParser &) { args.linear_algebra = true; });
+	cbs.add("--bfloat16", [&](CLIParser &) { args.bfloat16 = true; });
 	cbs.add("--shader-quirk", [&](CLIParser &parser) {
 		args.quirks.push_back(dxil_spv_shader_quirk(parser.next_uint()));
 	});
@@ -942,6 +963,9 @@ int main(int argc, char **argv)
 	cbs.add("--assume-ssbo-32bit-wrapping", [&](CLIParser &parser) {
 		args.ssbo_32bit_wrapping = true;
 	});
+	cbs.add("--legacy-structurizer", [&](CLIParser &) { args.legacy_structurizer = true; });
+	cbs.add("--emit-source-name", [&](CLIParser &) { args.emit_source_name = true; });
+	cbs.add("--disable-feed-rasterizer", [&](CLIParser &) { args.can_feed_rasterizer = false; });
 	cbs.error_handler = [] { print_help(); };
 	cbs.default_handler = [&](const char *arg) { args.input_path = arg; };
 	CLIParser cli_parser(std::move(cbs), argc - 1, argv + 1);
@@ -1305,10 +1329,32 @@ int main(int argc, char **argv)
 		dxil_spv_converter_add_option(converter, &vkmm.base);
 	}
 
-	if (args.wmma_fp8 || args.wmma_nv_coopmat2)
+	if (args.wmma_fp8)
 	{
 		dxil_spv_option_float8_support wmma = {
-			{ DXIL_SPV_OPTION_FLOAT8_SUPPORT }, args.wmma_fp8, args.wmma_nv_coopmat2};
+			{ DXIL_SPV_OPTION_FLOAT8_SUPPORT }, args.wmma_fp8, DXIL_SPV_FALSE };
+		dxil_spv_converter_add_option(converter, &wmma.base);
+	}
+
+	if (args.linear_algebra)
+	{
+		dxil_spv_option_linear_algebra_support linalg = {
+			{ DXIL_SPV_OPTION_LINEAR_ALGEBRA_SUPPORT }, DXIL_SPV_TRUE };
+		dxil_spv_converter_add_option(converter, &linalg.base);
+	}
+
+	if (args.bfloat16)
+	{
+		dxil_spv_option_bfloat16_support bf16 = {
+			{ DXIL_SPV_OPTION_BFLOAT16_SUPPORT }, DXIL_SPV_TRUE };
+		dxil_spv_converter_add_option(converter, &bf16.base);
+	}
+
+	if (args.wmma_coopmat_maint1)
+	{
+		dxil_spv_option_cooperative_matrix_maintenance1_support wmma = {
+			{ DXIL_SPV_OPTION_COOPERATIVE_MATRIX_MAINTENANCE_1_SUPPORT },
+			DXIL_SPV_TRUE, DXIL_SPV_TRUE, DXIL_SPV_TRUE, DXIL_SPV_TRUE };
 		dxil_spv_converter_add_option(converter, &wmma.base);
 	}
 
@@ -1355,6 +1401,12 @@ int main(int argc, char **argv)
 		dxil_spv_converter_add_option(converter, &fc2.base);
 	}
 
+	if (args.legacy_structurizer)
+	{
+		dxil_spv_option_legacy_structurizer legacy = { { DXIL_SPV_OPTION_LEGACY_STRUCTURIZER }, DXIL_SPV_TRUE };
+		dxil_spv_converter_add_option(converter, &legacy.base);
+	}
+
 	for (auto &quirk : args.quirks)
 	{
 		dxil_spv_option_shader_quirk helper = {
@@ -1364,6 +1416,15 @@ int main(int argc, char **argv)
 
 	for (auto &meta : args.meta_descriptors)
 		dxil_spv_converter_set_meta_descriptor(converter, meta.meta, meta.kind, meta.desc_set, meta.desc_binding);
+
+	if (args.emit_source_name)
+	{
+		dxil_spv_option_shader_source_file source = { { DXIL_SPV_OPTION_SHADER_SOURCE_FILE },
+		                                              args.input_path.c_str() };
+		dxil_spv_converter_add_option(converter, &source.base);
+	}
+
+	dxil_spv_converter_set_can_feed_rasterizer(converter, args.can_feed_rasterizer);
 
 	dxil_spv_converter_add_option(converter, &args.offset_buffer_layout.base);
 

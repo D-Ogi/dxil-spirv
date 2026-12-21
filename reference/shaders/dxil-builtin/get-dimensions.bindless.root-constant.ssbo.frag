@@ -73,9 +73,9 @@ void main()
 #if 0
 // SPIR-V disassembly
 ; SPIR-V
-; Version: 1.3
+; Version: 1.6
 ; Generator: Unknown(30017); 21022
-; Bound: 158
+; Bound: 157
 ; Schema: 0
 OpCapability Shader
 OpCapability SampledImageArrayDynamicIndexing
@@ -92,11 +92,12 @@ OpCapability StorageBufferArrayNonUniformIndexing
 OpCapability StorageImageArrayNonUniformIndexing
 OpCapability UniformTexelBufferArrayNonUniformIndexing
 OpCapability StorageTexelBufferArrayNonUniformIndexing
+OpCapability VulkanMemoryModel
 OpCapability PhysicalStorageBufferAddresses
 OpExtension "SPV_EXT_descriptor_indexing"
 OpExtension "SPV_KHR_physical_storage_buffer"
-OpMemoryModel PhysicalStorageBuffer64 GLSL450
-OpEntryPoint Fragment %3 "main" %47 %48 %50
+OpMemoryModel PhysicalStorageBuffer64 Vulkan
+OpEntryPoint Fragment %3 "main" %8 %13 %17 %22 %27 %31 %35 %40 %45 %47 %48 %50
 OpExecutionMode %3 OriginUpperLeft
 OpName %3 "main"
 OpName %6 "RootConstants"
@@ -243,6 +244,7 @@ OpDecorate %137 NonUniform
 %67 = OpTypeVector %65 2
 %70 = OpConstantNull %62
 %71 = OpTypeVector %5 4
+%73 = OpUndef %5
 %78 = OpTypePointer UniformConstant %14
 %81 = OpConstant %5 1
 %88 = OpTypePointer UniformConstant %28
@@ -256,7 +258,6 @@ OpDecorate %137 NonUniform
 %145 = OpConstant %5 32
 %3 = OpFunction %1 None %2
 %4 = OpLabel
-%73 = OpUndef %5
 OpBranch %156
 %156 = OpLabel
 %51 = OpLoad %5 %48

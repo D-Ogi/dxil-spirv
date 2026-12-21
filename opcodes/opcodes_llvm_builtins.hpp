@@ -36,6 +36,7 @@ bool emit_load_instruction(Converter::Impl &impl, const llvm::LoadInst *instruct
 bool emit_store_instruction(Converter::Impl &impl, const llvm::StoreInst *instruction);
 bool emit_compare_instruction(Converter::Impl &impl, const llvm::CmpInst *instruction);
 bool emit_extract_value_instruction(Converter::Impl &impl, const llvm::ExtractValueInst *instruction);
+bool emit_insert_value_instruction(Converter::Impl &impl, const llvm::InsertValueInst *instruction);
 bool emit_alloca_instruction(Converter::Impl &impl, const llvm::AllocaInst *instruction);
 bool emit_select_instruction(Converter::Impl &impl, const llvm::SelectInst *instruction);
 bool emit_atomicrmw_instruction(Converter::Impl &impl, const llvm::AtomicRMWInst *instruction);
@@ -47,6 +48,7 @@ bool emit_insertelement_instruction(Converter::Impl &impl, const llvm::InsertEle
 bool analyze_load_instruction(Converter::Impl &impl, const llvm::LoadInst *instruction);
 bool analyze_store_instruction(Converter::Impl &impl, const llvm::StoreInst *instruction);
 bool analyze_phi_instruction(Converter::Impl &impl, const llvm::PHINode *instruction);
+bool analyze_select_instruction(Converter::Impl &impl, const llvm::SelectInst *instruction);
 bool analyze_atomicrmw_instruction(Converter::Impl &impl, const llvm::AtomicRMWInst *instruction);
 bool analyze_cmpxchg_instruction(Converter::Impl &impl, const llvm::AtomicCmpXchgInst *instruction);
 bool analyze_alloca_instruction(Converter::Impl &impl, const llvm::AllocaInst *instruction);

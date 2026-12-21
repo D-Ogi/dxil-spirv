@@ -30,6 +30,7 @@
 #include "opcodes/dxil/dxil_common.hpp"
 #include "opcodes/dxil/dxil_compute.hpp"
 #include "opcodes/dxil/dxil_geometry.hpp"
+#include "opcodes/dxil/dxil_linalg.hpp"
 #include "opcodes/dxil/dxil_pixel_ops.hpp"
 #include "opcodes/dxil/dxil_resources.hpp"
 #include "opcodes/dxil/dxil_sampling.hpp"
@@ -45,7 +46,7 @@ namespace dxil_spv
 {
 struct DXILDispatcher
 {
-#define OP(x) builder_lut[unsigned(DXIL::Op::x)]
+#define OP(x) builder_lut[DXIL::op_lut_index(uint32_t(DXIL::Op::x))]
 	DXILDispatcher() noexcept
 	{
 		// Work around lack of designated initializers in C++.
@@ -120,14 +121,14 @@ struct DXILDispatcher
 		OP(IMax) = std450_binary_dispatch<GLSLstd450SMax>;
 		OP(UMin) = std450_binary_dispatch<GLSLstd450UMin>;
 		OP(UMax) = std450_binary_dispatch<GLSLstd450UMax>;
-		OP(IMul) = wide_arith_dispatch<spv::OpSMulExtended, false>;
-		OP(UMul) = wide_arith_dispatch<spv::OpUMulExtended, false>;
-		OP(UAddc) = wide_arith_dispatch<spv::OpIAddCarry, false>;
-		OP(USubb) = wide_arith_dispatch<spv::OpISubBorrow, false>;
-		OP(ExtendedSpirvSMulExtended) = wide_arith_dispatch<spv::OpSMulExtended, true>;
-		OP(ExtendedSpirvUMulExtended) = wide_arith_dispatch<spv::OpUMulExtended, true>;
-		OP(ExtendedSpirvIAddCarry) = wide_arith_dispatch<spv::OpIAddCarry, true>;
-		OP(ExtendedSpirvISubBorrow) = wide_arith_dispatch<spv::OpISubBorrow, true>;
+		OP(IMul) = wide_arith_dispatch_mul<spv::OpSMulExtended, false>;
+		OP(UMul) = wide_arith_dispatch_mul<spv::OpUMulExtended, false>;
+		OP(UAddc) = wide_arith_dispatch_add<spv::OpIAddCarry, false>;
+		OP(USubb) = wide_arith_dispatch_add<spv::OpISubBorrow, false>;
+		OP(ExtendedSpirvSMulExtended) = wide_arith_dispatch_mul<spv::OpSMulExtended, true>;
+		OP(ExtendedSpirvUMulExtended) = wide_arith_dispatch_mul<spv::OpUMulExtended, true>;
+		OP(ExtendedSpirvIAddCarry) = wide_arith_dispatch_add<spv::OpIAddCarry, true>;
+		OP(ExtendedSpirvISubBorrow) = wide_arith_dispatch_add<spv::OpISubBorrow, true>;
 		OP(UDiv) = emit_dxbc_udiv_instruction;
 		OP(IsNan) = unary_dispatch<spv::OpIsNan>;
 		OP(IsInf) = unary_dispatch<spv::OpIsInf>;
@@ -194,6 +195,7 @@ struct DXILDispatcher
 
 		OP(MakeDouble) = emit_make_double_instruction;
 		OP(SplitDouble) = emit_split_double_instruction;
+		OP(CycleCounterLegacy) = emit_cycle_counter_legacy_instruction;
 		OP(LegacyF16ToF32) = emit_legacy_f16_to_f32_instruction;
 		OP(LegacyF32ToF16) = emit_legacy_f32_to_f16_instruction;
 		OP(ExtendedLegacyF16ToF32) = std450_unary_dispatch<GLSLstd450UnpackHalf2x16>;
@@ -253,6 +255,8 @@ struct DXILDispatcher
 		OP(WaveIsFirstLane) = emit_wave_is_first_lane_instruction;
 		OP(WaveGetLaneCount) = emit_wave_builtin_dispatch<spv::BuiltInSubgroupSize>;
 		OP(WaveGetLaneIndex) = emit_wave_builtin_dispatch<spv::BuiltInSubgroupLocalInvocationId>;
+		OP(GetGroupWaveIndex) = emit_wave_builtin_dispatch<spv::BuiltInSubgroupId>;
+		OP(GetGroupWaveCount) = emit_wave_builtin_dispatch<spv::BuiltInNumSubgroups>;
 		OP(WaveAllTrue) = emit_wave_boolean_dispatch<spv::OpGroupNonUniformAll>;
 		OP(WaveAnyTrue) = emit_wave_boolean_dispatch<spv::OpGroupNonUniformAny>;
 		OP(WaveActiveAllEqual) = emit_wave_boolean_dispatch<spv::OpGroupNonUniformAllEqual>;
@@ -289,6 +293,8 @@ struct DXILDispatcher
 		OP(PrimitiveIndex) = emit_ray_tracing_primitive_index_instruction;
 		OP(RayFlags) = emit_ray_tracing_ray_flags_instruction;
 		OP(HitKind) = emit_ray_tracing_hit_kind_instruction;
+		OP(ClusterID) = emit_ray_tracing_cluster_id_instruction;
+		OP(TriangleObjectPosition) = emit_ray_tracing_triangle_object_position_instruction;
 		OP(ReportHit) = emit_ray_tracing_report_hit;
 		OP(AcceptHitAndEndSearch) = emit_ray_tracing_accept_hit_and_end_search;
 		OP(IgnoreHit) = emit_ray_tracing_ignore_hit;
@@ -324,6 +330,8 @@ struct DXILDispatcher
 		OP(HitObject_SetShaderTableIndex) = emit_hit_object_set_shader_table_index_instruction;
 		OP(HitObject_LoadLocalRootTableConstant) = emit_hit_object_load_local_root_table_constant_instruction;
 		OP(HitObject_Attributes) = emit_hit_object_attributes_instruction;
+		OP(HitObject_ClusterID) = emit_ray_tracing_cluster_id_instruction;
+		OP(HitObject_TriangleObjectPosition) = emit_hit_object_triangle_object_position_instruction;
 
 		// Ray query
 		OP(AllocateRayQuery) = emit_allocate_ray_query;
@@ -384,6 +392,10 @@ struct DXILDispatcher
 		OP(RayQuery_CandidateObjectToWorld3x4) =
 			emit_ray_query_get_matrix_value_instruction<spv::OpRayQueryGetIntersectionObjectToWorldKHR,
 				spv::RayQueryIntersectionRayQueryCandidateIntersectionKHR>;
+		OP(RayQuery_CandidateClusterID) = emit_ray_tracing_cluster_id_instruction;
+		OP(RayQuery_CandidateTriangleObjectPosition) =
+			emit_ray_query_triangle_object_position_instruction<
+				spv::RayQueryIntersectionRayQueryCandidateIntersectionKHR>;
 
 		// Getters (committed)
 		OP(RayQuery_CommittedRayT) =
@@ -422,6 +434,10 @@ struct DXILDispatcher
 		OP(RayQuery_CommittedObjectToWorld3x4) =
 			emit_ray_query_get_matrix_value_instruction<spv::OpRayQueryGetIntersectionObjectToWorldKHR,
 				spv::RayQueryIntersectionRayQueryCommittedIntersectionKHR>;
+		OP(RayQuery_CommittedClusterID) = emit_ray_tracing_cluster_id_instruction;
+		OP(RayQuery_CommittedTriangleObjectPosition) =
+			emit_ray_query_triangle_object_position_instruction<
+				spv::RayQueryIntersectionRayQueryCommittedIntersectionKHR>;
 		////////////
 
 		// dxil_mesh.cpp
@@ -449,11 +465,37 @@ struct DXILDispatcher
 		OP(AnnotateNodeRecordHandle) = emit_annotate_node_record_handle;
 		OP(NodeOutputIsValid) = emit_node_output_is_valid;
 		OP(GetRemainingRecursionLevels) = emit_get_remaining_recursion_levels;
+
+		// dxil_common.hpp (SM 6.10 debugging intrinsics)
+		OP(DebugBreak) = emit_debug_break_instruction;
+		OP(IsDebuggingEnabled) = emit_is_debugging_enabled_instruction;
+
+		OP(LinAlgMatrixMultiplyAccumulate) = emit_linalg_instruction;
+		OP(LinAlgFillMatrix) = emit_linalg_instruction;
+		OP(LinAlgCopyConvertMatrix) = emit_linalg_instruction;
+		OP(LinAlgMatrixLoadFromDescriptor) = emit_linalg_instruction;
+		OP(LinAlgMatrixLoadFromMemory) = emit_linalg_instruction;
+		OP(LinAlgMatrixLength) = emit_linalg_instruction;
+		OP(LinAlgMatrixGetCoordinate) = emit_linalg_instruction;
+		OP(LinAlgMatrixGetElement) = emit_linalg_instruction;
+		OP(LinAlgMatrixSetElement) = emit_linalg_instruction;
+		OP(LinAlgMatrixStoreToDescriptor) = emit_linalg_instruction;
+		OP(LinAlgMatrixStoreToMemory) = emit_linalg_instruction;
+		OP(LinAlgMatrixQueryAccumulatorLayout) = emit_linalg_instruction;
+		OP(LinAlgMatrixMultiply) = emit_linalg_instruction;
+		OP(LinAlgMatrixAccumulate) = emit_linalg_instruction;
+		OP(LinAlgMatVecMul) = emit_linalg_instruction;
+		OP(LinAlgMatVecMulAdd) = emit_linalg_instruction;
+		OP(LinAlgMatrixAccumulateToDescriptor) = emit_linalg_instruction;
+		OP(LinAlgMatrixAccumulateToMemory) = emit_linalg_instruction;
+		OP(LinAlgMatrixOuterProduct) = emit_linalg_instruction;
+		OP(LinAlgConvert) = emit_linalg_instruction;
+		OP(LinAlgVectorAccumulateToDescriptor) = emit_linalg_instruction;
 	}
 
 #undef OP
 
-	DXILOperationBuilder builder_lut[unsigned(DXIL::Op::Count)] = {};
+	DXILOperationBuilder builder_lut[DXIL::OpLutSize] = {};
 };
 
 // Sets up LUT once.
@@ -466,19 +508,34 @@ bool emit_dxil_instruction(Converter::Impl &impl, const llvm::CallInst *instruct
 	if (!get_constant_operand(instruction, 0, &opcode))
 		return false;
 
-	if (opcode >= unsigned(DXIL::Op::Count))
+	// The table index is not the opcode for the internal opcodes, see DXIL::op_lut_index().
+	int lut_index = DXIL::op_lut_index(opcode);
+	if (lut_index < 0)
 	{
 		LOGE("DXIL opcode %u is out of range.\n", opcode);
 		return false;
 	}
 
-	if (global_dispatcher.builder_lut[opcode] == nullptr)
+	if (global_dispatcher.builder_lut[lut_index] == nullptr)
 	{
+		if (opcode >= uint32_t(DXIL::Op::LinAlgMatrixMultiplyAccumulate) &&
+		    opcode <= uint32_t(DXIL::Op::LinAlgVectorAccumulateToDescriptor))
+		{
+			// The matrix types of the call are read and checked before the refusal, so that a module with an
+			// illegal type is refused for that reason and not for the missing translation. The runtime refuses
+			// no illegal scope or use: it removes the device with no message (DEFECTS.md BD-549), so this is
+			// the only place that can say what is wrong.
+			if (impl.options.linear_algebra && !validate_linalg_instruction(impl, instruction, opcode))
+				return false;
+
+			LOGE("DXIL 1.10 Linear Algebra opcode %u is not implemented yet.\n", opcode);
+			return false;
+		}
 		LOGE("Unimplemented DXIL opcode %u\n", opcode);
 		return false;
 	}
 
-	if (!global_dispatcher.builder_lut[opcode](impl, instruction))
+	if (!global_dispatcher.builder_lut[lut_index](impl, instruction))
 	{
 		LOGE("Failed DXIL opcode %u.\n", opcode);
 		return false;
@@ -536,6 +593,12 @@ bool dxil_instruction_has_side_effects(const llvm::CallInst *instruction)
 	case DXIL::Op::TextureStoreSample:
 	case DXIL::Op::HitObject_TraceRay:
 	case DXIL::Op::HitObject_SetShaderTableIndex:
+	case DXIL::Op::DebugBreak:
+	case DXIL::Op::LinAlgMatrixStoreToDescriptor:
+	case DXIL::Op::LinAlgMatrixStoreToMemory:
+	case DXIL::Op::LinAlgMatrixAccumulateToDescriptor:
+	case DXIL::Op::LinAlgMatrixAccumulateToMemory:
+	case DXIL::Op::LinAlgVectorAccumulateToDescriptor:
 		ret = true;
 		break;
 
@@ -611,6 +674,11 @@ static void update_raw_access_tracking_for_byte_address(
     {
         auto vec = raw_access_byte_address_vectorize(impl, type, byte_offset, vecsize);
         update_raw_access_tracking(tracking, type, vec);
+
+		// It's possible that we may have to fallback to scalar types anyway
+		// and we don't have all the information just yet to know for sure.
+		if (vec > 1 && impl.options.conservative_ssbo_vectorization)
+			update_raw_access_tracking(tracking, type, 1);
     }
 }
 
@@ -627,6 +695,11 @@ static void update_raw_access_tracking_for_structured(
     {
         auto vec = raw_access_structured_vectorize(impl, type, index, stride, byte_offset, vecsize);
         update_raw_access_tracking(tracking, type, vec);
+
+		// It's possible that we may have to fallback to scalar types anyway
+		// and we don't have all the information just yet to know for sure.
+		if (vec > 1 && impl.options.conservative_ssbo_vectorization)
+			update_raw_access_tracking(tracking, type, 1);
     }
 }
 
@@ -870,11 +943,13 @@ static void analyze_dxil_buffer_load(Converter::Impl &impl, const llvm::CallInst
 			if (composite_itr != impl.llvm_composite_meta.end())
 				access_mask = composite_itr->second.access_mask & 0xfu;
 
+			bool sparse_feedback;
 			unsigned vecsize;
 
 			if (opcode == DXIL::Op::RawBufferVectorLoad)
 			{
 				vecsize = get_composite_element_count(instruction->getType());
+				sparse_feedback = (composite_itr->second.access_mask & 2) != 0;
 			}
 			else
 			{
@@ -886,7 +961,11 @@ static void analyze_dxil_buffer_load(Converter::Impl &impl, const llvm::CallInst
 					return;
 
 				vecsize = access_mask_to_vecsize(access_mask);
+				sparse_feedback = (composite_itr->second.access_mask & 0x10) != 0;
 			}
+
+			if (sparse_feedback)
+				tracking->has_buffer_sparse_feedback = true;
 
 			if (meta.kind == DXIL::ResourceKind::RawBuffer)
 			{
@@ -1038,7 +1117,7 @@ static void update_storage_class(Converter::Impl &impl, const llvm::Value *value
 {
 	if (const auto *alloca_inst = llvm::dyn_cast<llvm::AllocaInst>(value))
 	{
-		auto storage = impl.get_effective_storage_class(alloca_inst, spv::StorageClassFunction);
+		auto storage = impl.get_effective_storage_class_fixed(alloca_inst, spv::StorageClassFunction);
 		if (storage != spv::StorageClassFunction && storage != desired_class)
 		{
 			impl.handle_to_storage_class[alloca_inst] = spv::StorageClassFunction;
@@ -1172,12 +1251,17 @@ bool analyze_dxil_instruction_primary_pass(Converter::Impl &impl, const llvm::Ca
 		if (!get_constant_operand(instruction, 2, &resource_range))
 			return false;
 
-		if (static_cast<DXIL::ResourceType>(resource_type_operand) == DXIL::ResourceType::UAV)
-			impl.llvm_value_to_uav_resource_index_map[instruction] = resource_range;
-		else if (static_cast<DXIL::ResourceType>(resource_type_operand) == DXIL::ResourceType::SRV)
-			impl.llvm_value_to_srv_resource_index_map[instruction] = resource_range;
-		else if (static_cast<DXIL::ResourceType>(resource_type_operand) == DXIL::ResourceType::CBV)
-			impl.llvm_value_to_cbv_resource_index_map[instruction] = resource_range;
+		auto res_type = static_cast<DXIL::ResourceType>(resource_type_operand);
+		unsigned unified_index = impl.map_local_resource_index(res_type, resource_range);
+
+		if (res_type == DXIL::ResourceType::UAV)
+			impl.llvm_value_to_uav_resource_index_map[instruction] = unified_index;
+		else if (res_type == DXIL::ResourceType::SRV)
+			impl.llvm_value_to_srv_resource_index_map[instruction] = unified_index;
+		else if (res_type == DXIL::ResourceType::CBV)
+			impl.llvm_value_to_cbv_resource_index_map[instruction] = unified_index;
+
+		impl.mark_external_resource_active(res_type, unified_index);
 
 		if (impl.options.descriptor_qa_enabled && impl.options.descriptor_qa_sink_handles)
 			impl.resource_handle_to_block[instruction] = bb;
@@ -1198,6 +1282,7 @@ bool analyze_dxil_instruction_primary_pass(Converter::Impl &impl, const llvm::Ca
 			impl.llvm_value_to_cbv_resource_index_map[instruction] = itr->second.meta_index;
 
 		impl.llvm_active_global_resource_variables.insert(itr->second.variable);
+		impl.mark_external_resource_active(itr->second.type, itr->second.meta_index);
 
 		if (impl.options.descriptor_qa_enabled && impl.options.descriptor_qa_sink_handles)
 			impl.resource_handle_to_block[instruction] = bb;
@@ -1236,7 +1321,8 @@ bool analyze_dxil_instruction_primary_pass(Converter::Impl &impl, const llvm::Ca
 			constexpr uint32_t AnnotateROVMask = 1u << 13;
 			constexpr uint32_t AnnotateGloballyCoherentMask = 1u << 14;
 			constexpr uint32_t AnnotateCounterMask = 1u << 15;
-			use.resource_kind = DXIL::ResourceKind(type & 0xff);
+			auto annotated_kind = DXIL::ResourceKind(type & 0xff);
+			use.resource_kind = DXIL::normalize_resource_kind(annotated_kind);
 			switch (use.resource_kind)
 			{
 			case DXIL::ResourceKind::CBuffer:
@@ -1259,7 +1345,11 @@ bool analyze_dxil_instruction_primary_pass(Converter::Impl &impl, const llvm::Ca
 				use.stride = params;
 			else if (use.resource_kind != DXIL::ResourceKind::RawBuffer &&
 			         use.resource_kind != DXIL::ResourceKind::CBuffer)
-				use.component_type = DXIL::ComponentType(params & 0xff);
+			{
+				// DXC writes no component type for a tbuffer. Its rows are uint4, as for a bound tbuffer.
+				use.component_type = annotated_kind == DXIL::ResourceKind::TBuffer ?
+				                     DXIL::ComponentType::U32 : DXIL::ComponentType(params & 0xff);
+			}
 		}
 		else if (meta.resource_op == DXIL::Op::CreateHandleFromBinding ||
 		         meta.resource_op == DXIL::Op::CreateHandleForLib)
@@ -1270,6 +1360,8 @@ bool analyze_dxil_instruction_primary_pass(Converter::Impl &impl, const llvm::Ca
 				impl.llvm_value_to_srv_resource_index_map[instruction] = meta.binding_index;
 			else if (meta.resource_type == DXIL::ResourceType::CBV)
 				impl.llvm_value_to_cbv_resource_index_map[instruction] = meta.binding_index;
+
+			impl.mark_external_resource_active(meta.resource_type, meta.binding_index);
 		}
 
 		if (impl.options.descriptor_qa_enabled && impl.options.descriptor_qa_sink_handles)
@@ -1304,12 +1396,14 @@ bool analyze_dxil_instruction_primary_pass(Converter::Impl &impl, const llvm::Ca
 	{
 		auto *payload = instruction->getOperand(3);
 		auto *type = payload->getType();
-		if (impl.llvm_hit_attribute_output_type && impl.llvm_hit_attribute_output_type != type)
+		if (impl.llvm_hit_attribute_output_type &&
+		    !Converter::Impl::types_compatible(impl.llvm_hit_attribute_output_type, type))
 		{
 			LOGE("Hit attribute types must match.\n");
 			return false;
 		}
-		impl.llvm_hit_attribute_output_type = type;
+		if (!impl.llvm_hit_attribute_output_type)
+			impl.llvm_hit_attribute_output_type = type;
 		break;
 	}
 
@@ -1360,6 +1454,8 @@ bool analyze_dxil_instruction_primary_pass(Converter::Impl &impl, const llvm::Ca
 	case DXIL::Op::WaveIsFirstLane:
 	case DXIL::Op::WaveGetLaneIndex:
 	case DXIL::Op::WaveGetLaneCount:
+	case DXIL::Op::GetGroupWaveIndex:
+	case DXIL::Op::GetGroupWaveCount:
 	case DXIL::Op::WaveAnyTrue:
 	case DXIL::Op::WaveAllTrue:
 	case DXIL::Op::WaveActiveAllEqual:
@@ -1382,7 +1478,7 @@ bool analyze_dxil_instruction_primary_pass(Converter::Impl &impl, const llvm::Ca
 		    impl.execution_model == spv::ExecutionModelMeshEXT)
 		{
 			uint32_t sm_major = 0, sm_minor = 0;
-			Converter::Impl::get_shader_model(impl.bitcode_parser.get_module(), nullptr, &sm_major, &sm_minor);
+			Converter::Impl::get_shader_model(impl.get_current_module(), nullptr, &sm_major, &sm_minor);
 			if (sm_major * 1000 + sm_minor >= 6006)
 			{
 				// In SM 6.6, the semantics of quad ops in compute changes.
@@ -1403,8 +1499,15 @@ bool analyze_dxil_instruction_primary_pass(Converter::Impl &impl, const llvm::Ca
 		break;
 
 	case DXIL::Op::DispatchMesh:
-		impl.handle_to_storage_class[instruction->getOperand(4)] = spv::StorageClassTaskPayloadWorkgroupEXT;
+	{
+		// It's allowed for Dispatch to take a pointer into groupshared somehow.
+		// We have no way to deal with that other than copying it separately.
+		// GravityMark hits a weird illegal case where alloca is used as argument to mesh dispatch.
+		auto *payload = instruction->getOperand(4);
+		if (llvm::isa<llvm::GlobalVariable>(payload) || llvm::isa<llvm::AllocaInst>(payload))
+			impl.handle_to_storage_class[payload] = spv::StorageClassTaskPayloadWorkgroupEXT;
 		break;
+	}
 
 	case DXIL::Op::Barrier:
 	{
@@ -1544,7 +1647,7 @@ bool analyze_dxil_instruction_primary_pass(Converter::Impl &impl, const llvm::Ca
 			impl.shader_analysis.ray_query.reference_handle_value = object;
 		}
 
-		if (!value_is_dx_op_instrinsic(object, DXIL::Op::AllocateRayQuery))
+		if (!value_is_ray_query(object))
 			impl.shader_analysis.ray_query.uses_non_direct_indexing = true;
 
 		// Primitive culling flag is implied, only analyze for Force2State flag.
@@ -1553,7 +1656,7 @@ bool analyze_dxil_instruction_primary_pass(Converter::Impl &impl, const llvm::Ca
 		// that HLSL compiler wouldn't be able to catch.
 
 		uint32_t sm_major = 0, sm_minor = 0;
-		Converter::Impl::get_shader_model(impl.bitcode_parser.get_module(), nullptr, &sm_major, &sm_minor);
+		Converter::Impl::get_shader_model(impl.get_current_module(), nullptr, &sm_major, &sm_minor);
 		bool is_legacy = sm_major * 100 + sm_minor < 609;
 
 		if (impl.shader_analysis.ray_query.requires_opacity_micromap_tracing ||
@@ -1563,6 +1666,10 @@ bool analyze_dxil_instruction_primary_pass(Converter::Impl &impl, const llvm::Ca
 		}
 		break;
 	}
+
+	case DXIL::Op::SampleIndex:
+		impl.execution_mode_meta.per_sample_shading = true;
+		break;
 
 	case DXIL::Op::AllocateRayQuery2:
 	{
@@ -1578,6 +1685,31 @@ bool analyze_dxil_instruction_primary_pass(Converter::Impl &impl, const llvm::Ca
 		// If we have to do worst-case allocation.
 		impl.shader_analysis.ray_query.num_ray_query_alloca++;
 		impl.shader_analysis.ray_query.statically_used = true;
+		break;
+
+	case DXIL::Op::LinAlgMatrixMultiplyAccumulate:
+	case DXIL::Op::LinAlgFillMatrix:
+	case DXIL::Op::LinAlgCopyConvertMatrix:
+	case DXIL::Op::LinAlgMatrixLoadFromDescriptor:
+	case DXIL::Op::LinAlgMatrixLoadFromMemory:
+	case DXIL::Op::LinAlgMatrixLength:
+	case DXIL::Op::LinAlgMatrixGetCoordinate:
+	case DXIL::Op::LinAlgMatrixGetElement:
+	case DXIL::Op::LinAlgMatrixSetElement:
+	case DXIL::Op::LinAlgMatrixStoreToDescriptor:
+	case DXIL::Op::LinAlgMatrixStoreToMemory:
+	case DXIL::Op::LinAlgMatrixQueryAccumulatorLayout:
+	case DXIL::Op::LinAlgMatrixMultiply:
+	case DXIL::Op::LinAlgMatrixAccumulate:
+	case DXIL::Op::LinAlgMatVecMul:
+	case DXIL::Op::LinAlgMatVecMulAdd:
+	case DXIL::Op::LinAlgMatrixAccumulateToDescriptor:
+	case DXIL::Op::LinAlgMatrixAccumulateToMemory:
+	case DXIL::Op::LinAlgMatrixOuterProduct:
+	case DXIL::Op::LinAlgConvert:
+	case DXIL::Op::LinAlgVectorAccumulateToDescriptor:
+		if (!analyze_linalg_instruction(impl, instruction, opcode))
+			return false;
 		break;
 
 	default:

@@ -1,33 +1,31 @@
 #version 460
 #extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_EXT_demote_to_helper_invocation : require
 #extension GL_EXT_samplerless_texture_functions : require
 
-uvec4 _62;
-vec3 _92;
-uvec4 _50;
-uvec4 _107;
+uvec4 _47;
+vec3 _87;
 
 layout(set = 0, binding = 0) uniform usamplerBuffer _8;
 layout(set = 0, binding = 0, r32ui) uniform writeonly uimageBuffer _11;
 
 layout(location = 0) flat in uint THR;
-bool discard_state;
 
-uvec4 WaveMatch(uvec4 _41, bool _42)
+uvec4 WaveMatch(uvec4 _38, bool _39)
 {
-    uvec4 _56;
-    if (_42)
+    uvec4 _53;
+    if (_39)
     {
-        _56 = _50;
+        _53 = _47;
     }
     else
     {
-        uvec4 _55;
+        uvec4 _52;
         for (;;)
         {
-            bool _54 = all(equal(_41, subgroupBroadcastFirst(_41)));
-            _55 = subgroupBallot(_54);
-            if (_54)
+            bool _51 = all(equal(_38, subgroupBroadcastFirst(_38)));
+            _52 = subgroupBallot(_51);
+            if (_51)
             {
                 break;
             }
@@ -36,26 +34,26 @@ uvec4 WaveMatch(uvec4 _41, bool _42)
                 continue;
             }
         }
-        _56 = _55;
+        _53 = _52;
     }
-    return _56;
+    return _53;
 }
 
-uvec4 WaveMatch(uvec3 _98, bool _99)
+uvec4 WaveMatch(uvec3 _93, bool _94)
 {
-    uvec4 _113;
-    if (_99)
+    uvec4 _107;
+    if (_94)
     {
-        _113 = _107;
+        _107 = _47;
     }
     else
     {
-        uvec4 _112;
+        uvec4 _106;
         for (;;)
         {
-            bool _111 = all(equal(_98, subgroupBroadcastFirst(_98)));
-            _112 = subgroupBallot(_111);
-            if (_111)
+            bool _105 = all(equal(_93, subgroupBroadcastFirst(_93)));
+            _106 = subgroupBallot(_105);
+            if (_105)
             {
                 break;
             }
@@ -64,52 +62,44 @@ uvec4 WaveMatch(uvec3 _98, bool _99)
                 continue;
             }
         }
-        _113 = _112;
+        _107 = _106;
     }
-    return _113;
-}
-
-void discard_exit()
-{
-    if (discard_state)
-    {
-        discard;
-    }
+    return _107;
 }
 
 void main()
 {
-    discard_state = false;
     if (THR == 40u)
     {
-        discard_state = true;
+        demote;
     }
-    uint _22 = THR * 4u;
-    uvec4 _58 = WaveMatch(uvec4(texelFetch(_8, int(_22)).x, texelFetch(_8, int(_22 + 1u)).x, texelFetch(_8, int(_22 + 2u)).x, texelFetch(_8, int(_22 + 3u)).x), gl_HelperInvocation || discard_state);
-    uvec4 _61;
-    _61.x = _58.x;
-    _61.y = _58.y;
-    _61.z = _58.z;
-    _61.w = _58.w;
-    uint _70 = THR * 4u;
-    uvec4 _82 = uvec4(texelFetch(_8, int(_70)).x, texelFetch(_8, int(_70 + 1u)).x, texelFetch(_8, int(_70 + 2u)).x, texelFetch(_8, int(_70 + 3u)).x);
-    vec3 _91;
-    _91.x = float(_82.x);
-    _91.y = float(_82.y);
-    _91.z = float(_82.z);
-    uvec4 _115 = WaveMatch(floatBitsToUint(_91), gl_HelperInvocation || discard_state);
-    uvec4 _118;
-    _118.x = _115.x;
-    _118.y = _115.y;
-    _118.z = _115.z;
-    _118.w = _115.w;
-    uvec4 _125 = _118 | _61;
-    uint _127 = THR * 4u;
-    imageStore(_11, int(_127), uvec4(_125.x));
-    imageStore(_11, int(_127 + 1u), uvec4(_125.y));
-    imageStore(_11, int(_127 + 2u), uvec4(_125.z));
-    imageStore(_11, int(_127 + 3u), uvec4(_125.w));
-    discard_exit();
+    uint _19 = THR * 4u;
+    bool _55 = helperInvocationEXT();
+    uvec4 _54 = WaveMatch(uvec4(texelFetch(_8, int(_19)).x, texelFetch(_8, int(_19 + 1u)).x, texelFetch(_8, int(_19 + 2u)).x, texelFetch(_8, int(_19 + 3u)).x), _55);
+    uvec4 _57;
+    _57.x = _54.x;
+    _57.y = _54.y;
+    _57.z = _54.z;
+    _57.w = _54.w;
+    uint _65 = THR * 4u;
+    uvec4 _77 = uvec4(texelFetch(_8, int(_65)).x, texelFetch(_8, int(_65 + 1u)).x, texelFetch(_8, int(_65 + 2u)).x, texelFetch(_8, int(_65 + 3u)).x);
+    vec3 _86;
+    _86.x = float(_77.x);
+    _86.y = float(_77.y);
+    _86.z = float(_77.z);
+    bool _109 = helperInvocationEXT();
+    uvec4 _108 = WaveMatch(floatBitsToUint(_86), _109);
+    uvec4 _111;
+    _111.x = _108.x;
+    _111.y = _108.y;
+    _111.z = _108.z;
+    _111.w = _108.w;
+    uvec4 _118 = _111 | _57;
+    uint _120 = THR * 4u;
+    imageStore(_11, int(_120), uvec4(_118.x));
+    imageStore(_11, int(_120 + 1u), uvec4(_118.y));
+    imageStore(_11, int(_120 + 2u), uvec4(_118.z));
+    imageStore(_11, int(_120 + 3u), uvec4(_118.w));
 }
 
 
@@ -118,22 +108,23 @@ void main()
 ; SPIR-V
 ; Version: 1.6
 ; Generator: Unknown(30017); 21022
-; Bound: 157
+; Bound: 136
 ; Schema: 0
 OpCapability Shader
 OpCapability SampledBuffer
 OpCapability ImageBuffer
 OpCapability GroupNonUniform
 OpCapability GroupNonUniformBallot
-OpMemoryModel Logical GLSL450
-OpEntryPoint Fragment %3 "main" %8 %11 %13 %19 %144
+OpCapability VulkanMemoryModel
+OpCapability DemoteToHelperInvocation
+OpExtension "SPV_EXT_demote_to_helper_invocation"
+OpMemoryModel Logical Vulkan
+OpEntryPoint Fragment %3 "main" %8 %11 %13
 OpExecutionMode %3 OriginUpperLeft
 OpName %3 "main"
 OpName %13 "THR"
-OpName %19 "discard_state"
-OpName %43 "WaveMatch"
-OpName %100 "WaveMatch"
-OpName %149 "discard_exit"
+OpName %40 "WaveMatch"
+OpName %95 "WaveMatch"
 OpDecorate %8 DescriptorSet 0
 OpDecorate %8 Binding 0
 OpDecorate %11 DescriptorSet 0
@@ -141,7 +132,6 @@ OpDecorate %11 Binding 0
 OpDecorate %11 NonReadable
 OpDecorate %13 Flat
 OpDecorate %13 Location 0
-OpDecorate %144 BuiltIn HelperInvocation
 %1 = OpTypeVoid
 %2 = OpTypeFunction %1
 %5 = OpTypeInt 32 0
@@ -155,178 +145,156 @@ OpDecorate %144 BuiltIn HelperInvocation
 %13 = OpVariable %12 Input
 %15 = OpTypeBool
 %17 = OpConstant %5 40
-%18 = OpTypePointer Private %15
-%19 = OpVariable %18 Private
-%20 = OpConstantFalse %15
-%23 = OpConstant %5 4
-%24 = OpTypeVector %5 4
-%29 = OpConstant %5 1
-%33 = OpConstant %5 2
-%37 = OpConstant %5 3
-%40 = OpTypeFunction %24 %24 %15
-%52 = OpTypeVector %15 4
-%86 = OpTypeFloat 32
-%90 = OpTypeVector %86 3
-%95 = OpTypeVector %5 3
-%97 = OpTypeFunction %24 %95 %15
-%109 = OpTypeVector %15 3
-%142 = OpConstantTrue %15
-%143 = OpTypePointer Input %15
-%144 = OpVariable %143 Input
+%20 = OpConstant %5 4
+%21 = OpTypeVector %5 4
+%26 = OpConstant %5 1
+%30 = OpConstant %5 2
+%34 = OpConstant %5 3
+%37 = OpTypeFunction %21 %21 %15
+%47 = OpUndef %21
+%49 = OpTypeVector %15 4
+%81 = OpTypeFloat 32
+%85 = OpTypeVector %81 3
+%87 = OpUndef %85
+%90 = OpTypeVector %5 3
+%92 = OpTypeFunction %21 %90 %15
+%103 = OpTypeVector %15 3
 %3 = OpFunction %1 None %2
 %4 = OpLabel
-OpStore %19 %20
-%62 = OpUndef %24
-%92 = OpUndef %90
-OpBranch %139
-%139 = OpLabel
+OpBranch %132
+%132 = OpLabel
 %14 = OpLoad %5 %13
 %16 = OpIEqual %15 %14 %17
-OpSelectionMerge %141 None
-OpBranchConditional %16 %140 %141
-%140 = OpLabel
-OpStore %19 %142
-OpBranch %141
-%141 = OpLabel
-%21 = OpLoad %6 %8
-%22 = OpIMul %5 %14 %23
-%25 = OpImageFetch %24 %21 %22
-%26 = OpCompositeExtract %5 %25 0
-%28 = OpIAdd %5 %22 %29
-%27 = OpImageFetch %24 %21 %28
-%30 = OpCompositeExtract %5 %27 0
-%32 = OpIAdd %5 %22 %33
-%31 = OpImageFetch %24 %21 %32
-%34 = OpCompositeExtract %5 %31 0
-%36 = OpIAdd %5 %22 %37
-%35 = OpImageFetch %24 %21 %36
-%38 = OpCompositeExtract %5 %35 0
-%39 = OpCompositeConstruct %24 %26 %30 %34 %38
-%145 = OpLoad %15 %144
-%146 = OpLoad %15 %19
-%59 = OpLogicalOr %15 %145 %146
-%58 = OpFunctionCall %24 %43 %39 %59
-%60 = OpCompositeExtract %5 %58 0
-%61 = OpCompositeInsert %24 %60 %62 0
-%63 = OpCompositeExtract %5 %58 1
-%64 = OpCompositeInsert %24 %63 %61 1
-%65 = OpCompositeExtract %5 %58 2
-%66 = OpCompositeInsert %24 %65 %64 2
-%67 = OpCompositeExtract %5 %58 3
-%68 = OpCompositeInsert %24 %67 %66 3
-%69 = OpLoad %6 %8
-%70 = OpIMul %5 %14 %23
-%71 = OpImageFetch %24 %69 %70
-%72 = OpCompositeExtract %5 %71 0
-%74 = OpIAdd %5 %70 %29
-%73 = OpImageFetch %24 %69 %74
-%75 = OpCompositeExtract %5 %73 0
-%77 = OpIAdd %5 %70 %33
-%76 = OpImageFetch %24 %69 %77
-%78 = OpCompositeExtract %5 %76 0
-%80 = OpIAdd %5 %70 %37
-%79 = OpImageFetch %24 %69 %80
-%81 = OpCompositeExtract %5 %79 0
-%82 = OpCompositeConstruct %24 %72 %75 %78 %81
-%83 = OpCompositeExtract %5 %82 0
-%84 = OpCompositeExtract %5 %82 1
-%85 = OpCompositeExtract %5 %82 2
-%87 = OpConvertUToF %86 %83
-%88 = OpConvertUToF %86 %84
-%89 = OpConvertUToF %86 %85
-%91 = OpCompositeInsert %90 %87 %92 0
-%93 = OpCompositeInsert %90 %88 %91 1
-%94 = OpCompositeInsert %90 %89 %93 2
-%96 = OpBitcast %95 %94
-%147 = OpLoad %15 %144
-%148 = OpLoad %15 %19
-%116 = OpLogicalOr %15 %147 %148
-%115 = OpFunctionCall %24 %100 %96 %116
-%117 = OpCompositeExtract %5 %115 0
-%118 = OpCompositeInsert %24 %117 %62 0
-%119 = OpCompositeExtract %5 %115 1
-%120 = OpCompositeInsert %24 %119 %118 1
-%121 = OpCompositeExtract %5 %115 2
-%122 = OpCompositeInsert %24 %121 %120 2
-%123 = OpCompositeExtract %5 %115 3
-%124 = OpCompositeInsert %24 %123 %122 3
-%125 = OpBitwiseOr %24 %124 %68
-%126 = OpLoad %9 %11
-%127 = OpIMul %5 %14 %23
-%128 = OpCompositeExtract %5 %125 0
-%129 = OpCompositeExtract %5 %125 1
-%130 = OpCompositeExtract %5 %125 2
-%131 = OpCompositeExtract %5 %125 3
-%132 = OpCompositeConstruct %24 %128 %128 %128 %128
-OpImageWrite %126 %127 %132
-%133 = OpCompositeConstruct %24 %129 %129 %129 %129
-%134 = OpIAdd %5 %127 %29
-OpImageWrite %126 %134 %133
-%135 = OpCompositeConstruct %24 %130 %130 %130 %130
-%136 = OpIAdd %5 %127 %33
-OpImageWrite %126 %136 %135
-%137 = OpCompositeConstruct %24 %131 %131 %131 %131
-%138 = OpIAdd %5 %127 %37
-OpImageWrite %126 %138 %137
-%155 = OpFunctionCall %1 %149
+OpSelectionMerge %134 None
+OpBranchConditional %16 %133 %134
+%133 = OpLabel
+OpDemoteToHelperInvocation
+OpBranch %134
+%134 = OpLabel
+OpBranch %135
+%135 = OpLabel
+%18 = OpLoad %6 %8
+%19 = OpIMul %5 %14 %20
+%22 = OpImageFetch %21 %18 %19
+%23 = OpCompositeExtract %5 %22 0
+%25 = OpIAdd %5 %19 %26
+%24 = OpImageFetch %21 %18 %25
+%27 = OpCompositeExtract %5 %24 0
+%29 = OpIAdd %5 %19 %30
+%28 = OpImageFetch %21 %18 %29
+%31 = OpCompositeExtract %5 %28 0
+%33 = OpIAdd %5 %19 %34
+%32 = OpImageFetch %21 %18 %33
+%35 = OpCompositeExtract %5 %32 0
+%36 = OpCompositeConstruct %21 %23 %27 %31 %35
+%55 = OpIsHelperInvocationEXT %15
+%54 = OpFunctionCall %21 %40 %36 %55
+%56 = OpCompositeExtract %5 %54 0
+%57 = OpCompositeInsert %21 %56 %47 0
+%58 = OpCompositeExtract %5 %54 1
+%59 = OpCompositeInsert %21 %58 %57 1
+%60 = OpCompositeExtract %5 %54 2
+%61 = OpCompositeInsert %21 %60 %59 2
+%62 = OpCompositeExtract %5 %54 3
+%63 = OpCompositeInsert %21 %62 %61 3
+%64 = OpLoad %6 %8
+%65 = OpIMul %5 %14 %20
+%66 = OpImageFetch %21 %64 %65
+%67 = OpCompositeExtract %5 %66 0
+%69 = OpIAdd %5 %65 %26
+%68 = OpImageFetch %21 %64 %69
+%70 = OpCompositeExtract %5 %68 0
+%72 = OpIAdd %5 %65 %30
+%71 = OpImageFetch %21 %64 %72
+%73 = OpCompositeExtract %5 %71 0
+%75 = OpIAdd %5 %65 %34
+%74 = OpImageFetch %21 %64 %75
+%76 = OpCompositeExtract %5 %74 0
+%77 = OpCompositeConstruct %21 %67 %70 %73 %76
+%78 = OpCompositeExtract %5 %77 0
+%79 = OpCompositeExtract %5 %77 1
+%80 = OpCompositeExtract %5 %77 2
+%82 = OpConvertUToF %81 %78
+%83 = OpConvertUToF %81 %79
+%84 = OpConvertUToF %81 %80
+%86 = OpCompositeInsert %85 %82 %87 0
+%88 = OpCompositeInsert %85 %83 %86 1
+%89 = OpCompositeInsert %85 %84 %88 2
+%91 = OpBitcast %90 %89
+%109 = OpIsHelperInvocationEXT %15
+%108 = OpFunctionCall %21 %95 %91 %109
+%110 = OpCompositeExtract %5 %108 0
+%111 = OpCompositeInsert %21 %110 %47 0
+%112 = OpCompositeExtract %5 %108 1
+%113 = OpCompositeInsert %21 %112 %111 1
+%114 = OpCompositeExtract %5 %108 2
+%115 = OpCompositeInsert %21 %114 %113 2
+%116 = OpCompositeExtract %5 %108 3
+%117 = OpCompositeInsert %21 %116 %115 3
+%118 = OpBitwiseOr %21 %117 %63
+%119 = OpLoad %9 %11
+%120 = OpIMul %5 %14 %20
+%121 = OpCompositeExtract %5 %118 0
+%122 = OpCompositeExtract %5 %118 1
+%123 = OpCompositeExtract %5 %118 2
+%124 = OpCompositeExtract %5 %118 3
+%125 = OpCompositeConstruct %21 %121 %121 %121 %121
+OpImageWrite %119 %120 %125 NonPrivateTexel
+%126 = OpCompositeConstruct %21 %122 %122 %122 %122
+%127 = OpIAdd %5 %120 %26
+OpImageWrite %119 %127 %126 NonPrivateTexel
+%128 = OpCompositeConstruct %21 %123 %123 %123 %123
+%129 = OpIAdd %5 %120 %30
+OpImageWrite %119 %129 %128 NonPrivateTexel
+%130 = OpCompositeConstruct %21 %124 %124 %124 %124
+%131 = OpIAdd %5 %120 %34
+OpImageWrite %119 %131 %130 NonPrivateTexel
 OpReturn
 OpFunctionEnd
-%43 = OpFunction %24 None %40
-%41 = OpFunctionParameter %24
-%42 = OpFunctionParameter %15
-%44 = OpLabel
-OpBranch %45
+%40 = OpFunction %21 None %37
+%38 = OpFunctionParameter %21
+%39 = OpFunctionParameter %15
+%41 = OpLabel
+OpBranch %42
+%42 = OpLabel
+OpSelectionMerge %46 None
+OpBranchConditional %39 %46 %45
 %45 = OpLabel
-%50 = OpUndef %24
-OpSelectionMerge %48 None
-OpBranchConditional %42 %48 %49
-%49 = OpLabel
-OpLoopMerge %47 %46 None
+OpLoopMerge %44 %43 None
+OpBranch %43
+%43 = OpLabel
+%48 = OpGroupNonUniformBroadcastFirst %21 %34 %38
+%50 = OpIEqual %49 %38 %48
+%51 = OpAll %15 %50
+%52 = OpGroupNonUniformBallot %21 %34 %51
+OpBranchConditional %51 %44 %45
+%44 = OpLabel
 OpBranch %46
 %46 = OpLabel
-%51 = OpGroupNonUniformBroadcastFirst %24 %37 %41
-%53 = OpIEqual %52 %41 %51
-%54 = OpAll %15 %53
-%55 = OpGroupNonUniformBallot %24 %37 %54
-OpBranchConditional %54 %47 %49
-%47 = OpLabel
-OpBranch %48
-%48 = OpLabel
-%56 = OpPhi %24 %55 %47 %50 %45
-OpReturnValue %56
+%53 = OpPhi %21 %52 %44 %47 %42
+OpReturnValue %53
 OpFunctionEnd
-%100 = OpFunction %24 None %97
-%98 = OpFunctionParameter %95
-%99 = OpFunctionParameter %15
+%95 = OpFunction %21 None %92
+%93 = OpFunctionParameter %90
+%94 = OpFunctionParameter %15
+%96 = OpLabel
+OpBranch %97
+%97 = OpLabel
+OpSelectionMerge %101 None
+OpBranchConditional %94 %101 %100
+%100 = OpLabel
+OpLoopMerge %99 %98 None
+OpBranch %98
+%98 = OpLabel
+%102 = OpGroupNonUniformBroadcastFirst %90 %34 %93
+%104 = OpIEqual %103 %93 %102
+%105 = OpAll %15 %104
+%106 = OpGroupNonUniformBallot %21 %34 %105
+OpBranchConditional %105 %99 %100
+%99 = OpLabel
+OpBranch %101
 %101 = OpLabel
-OpBranch %102
-%102 = OpLabel
-%107 = OpUndef %24
-OpSelectionMerge %105 None
-OpBranchConditional %99 %105 %106
-%106 = OpLabel
-OpLoopMerge %104 %103 None
-OpBranch %103
-%103 = OpLabel
-%108 = OpGroupNonUniformBroadcastFirst %95 %37 %98
-%110 = OpIEqual %109 %98 %108
-%111 = OpAll %15 %110
-%112 = OpGroupNonUniformBallot %24 %37 %111
-OpBranchConditional %111 %104 %106
-%104 = OpLabel
-OpBranch %105
-%105 = OpLabel
-%113 = OpPhi %24 %112 %104 %107 %102
-OpReturnValue %113
-OpFunctionEnd
-%149 = OpFunction %1 None %2
-%150 = OpLabel
-%153 = OpLoad %15 %19
-OpSelectionMerge %152 None
-OpBranchConditional %153 %151 %152
-%151 = OpLabel
-OpKill
-%152 = OpLabel
-OpReturn
+%107 = OpPhi %21 %106 %99 %47 %97
+OpReturnValue %107
 OpFunctionEnd
 #endif

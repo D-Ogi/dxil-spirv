@@ -21,7 +21,7 @@ void main()
     _54.x = double(A.x);
     _54.y = double(A.y);
     _54.z = double(A.z);
-    dvec3 _58 = fma(_54, _48, _41);
+    precise dvec3 _58 = fma(_54, _48, _41);
     SV_Target.x = float(_58.x);
     SV_Target.y = float(_58.y);
     SV_Target.z = float(_58.z);
@@ -33,14 +33,15 @@ void main()
 ; SPIR-V
 ; Version: 1.6
 ; Generator: Unknown(30017); 21022
-; Bound: 71
+; Bound: 70
 ; Schema: 0
 OpCapability Shader
 OpCapability Float64
 OpCapability DenormPreserve
+OpCapability VulkanMemoryModel
 OpExtension "SPV_KHR_float_controls"
 %57 = OpExtInstImport "GLSL.std.450"
-OpMemoryModel Logical GLSL450
+OpMemoryModel Logical Vulkan
 OpEntryPoint Fragment %3 "main" %8 %9 %10 %12
 OpExecutionMode %3 OriginUpperLeft
 OpExecutionMode %3 DenormPreserve 64
@@ -53,6 +54,7 @@ OpDecorate %8 Location 0
 OpDecorate %9 Location 1
 OpDecorate %10 Location 2
 OpDecorate %12 Location 0
+OpDecorate %58 NoContraction
 %1 = OpTypeVoid
 %2 = OpTypeFunction %1
 %5 = OpTypeFloat 32
@@ -70,10 +72,10 @@ OpDecorate %12 Location 0
 %22 = OpConstant %15 2
 %36 = OpTypeFloat 64
 %40 = OpTypeVector %36 3
+%42 = OpUndef %40
 %65 = OpTypePointer Output %5
 %3 = OpFunction %1 None %2
 %4 = OpLabel
-%42 = OpUndef %40
 OpBranch %69
 %69 = OpLabel
 %14 = OpAccessChain %13 %10 %16

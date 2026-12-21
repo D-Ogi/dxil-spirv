@@ -2,7 +2,7 @@ SPIR-V:
 ; SPIR-V
 ; Version: 1.6
 ; Generator: Unknown(30017); 21022
-; Bound: 154
+; Bound: 150
 ; Schema: 0
                OpCapability Shader
                OpCapability Int16
@@ -68,9 +68,8 @@ SPIR-V:
          %89 = OpUndef %v2ushort
          %96 = OpConstantNull %ushort
     %uint_11 = OpConstant %uint 11
-        %115 = OpConstantNull %ushort
-        %118 = OpUndef %v2ushort
-        %125 = OpConstantNull %ushort
+        %114 = OpConstantNull %ushort
+        %123 = OpConstantNull %ushort
     %uint_12 = OpConstant %uint 12
     %uint_13 = OpConstant %uint 13
     %uint_14 = OpConstant %uint 14
@@ -78,9 +77,9 @@ SPIR-V:
        %main = OpFunction %void None %2
 
           %4 = OpLabel
-                 OpBranch %152
+                 OpBranch %149
 
-        %152 = OpLabel
+        %149 = OpLabel
          %16 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_0
          %17 =   OpLoad %uint %16
          %20 =   OpBitcast %v2ushort %17
@@ -126,29 +125,29 @@ SPIR-V:
          %71 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_10
          %72 =   OpLoad %uint %71
          %73 =   OpBitcast %v2ushort %72
-        %101 =   OpFunctionCall %v2ushort %UDiv %69 %73
-        %103 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_11
-        %104 =   OpLoad %uint %103
-        %105 =   OpBitcast %v2ushort %104
-        %130 =   OpFunctionCall %v2ushort %UMod %101 %105
-        %132 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_12
-        %133 =   OpLoad %uint %132
-        %134 =   OpBitcast %v2ushort %133
-        %135 =   OpExtInst %v2ushort %48 UMin %130 %134
-        %137 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_13
-        %138 =   OpLoad %uint %137
-        %139 =   OpBitcast %v2ushort %138
-        %140 =   OpExtInst %v2ushort %48 UMax %135 %139
-        %142 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_14
-        %143 =   OpLoad %uint %142
-        %144 =   OpBitcast %v2ushort %143
-        %146 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_15
-        %147 =   OpLoad %uint %146
-        %148 =   OpBitcast %v2ushort %147
-        %149 =   OpExtInst %v2ushort %48 UClamp %140 %144 %148
-        %150 =   OpBitcast %uint %149
-        %151 =   OpAccessChain %_ptr_StorageBuffer_uint %13 %uint_0 %uint_0
-                 OpStore %151 %150 NonPrivatePointer
+        %100 =   OpFunctionCall %v2ushort %UDiv %69 %73
+        %102 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_11
+        %103 =   OpLoad %uint %102
+        %104 =   OpBitcast %v2ushort %103
+        %127 =   OpFunctionCall %v2ushort %UMod %100 %104
+        %129 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_12
+        %130 =   OpLoad %uint %129
+        %131 =   OpBitcast %v2ushort %130
+        %132 =   OpExtInst %v2ushort %48 UMin %127 %131
+        %134 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_13
+        %135 =   OpLoad %uint %134
+        %136 =   OpBitcast %v2ushort %135
+        %137 =   OpExtInst %v2ushort %48 UMax %132 %136
+        %139 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_14
+        %140 =   OpLoad %uint %139
+        %141 =   OpBitcast %v2ushort %140
+        %143 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_15
+        %144 =   OpLoad %uint %143
+        %145 =   OpBitcast %v2ushort %144
+        %146 =   OpExtInst %v2ushort %48 UClamp %137 %141 %145
+        %147 =   OpBitcast %uint %146
+        %148 =   OpAccessChain %_ptr_StorageBuffer_uint %13 %uint_0 %uint_0
+                 OpStore %148 %147 NonPrivatePointer
                  OpReturn
                OpFunctionEnd
        %UDiv = OpFunction %v2ushort None %74
@@ -188,33 +187,33 @@ SPIR-V:
       %num_0 = OpFunctionParameter %v2ushort
       %den_0 = OpFunctionParameter %v2ushort
 
-        %109 = OpLabel
-        %112 =   OpCompositeExtract %ushort %num_0 0
-        %113 =   OpCompositeExtract %ushort %den_0 0
-        %114 =   OpIEqual %bool %113 %115
-                 OpSelectionMerge %111 Flatten
-                 OpBranchConditional %114 %111 %110
+        %108 = OpLabel
+        %111 =   OpCompositeExtract %ushort %num_0 0
+        %112 =   OpCompositeExtract %ushort %den_0 0
+        %113 =   OpIEqual %bool %112 %114
+                 OpSelectionMerge %110 Flatten
+                 OpBranchConditional %113 %110 %109
 
-        %110 =     OpLabel
-        %116 =       OpUMod %ushort %112 %113
-                     OpBranch %111
+        %109 =     OpLabel
+        %115 =       OpUMod %ushort %111 %112
+                     OpBranch %110
 
-        %111 = OpLabel
-        %117 =   OpPhi %ushort %ushort_65535 %109 %116 %110
-        %119 =   OpCompositeInsert %v2ushort %117 %118 0
-        %122 =   OpCompositeExtract %ushort %num_0 1
-        %123 =   OpCompositeExtract %ushort %den_0 1
-        %124 =   OpIEqual %bool %123 %125
-                 OpSelectionMerge %121 Flatten
-                 OpBranchConditional %124 %121 %120
+        %110 = OpLabel
+        %116 =   OpPhi %ushort %ushort_65535 %108 %115 %109
+        %117 =   OpCompositeInsert %v2ushort %116 %89 0
+        %120 =   OpCompositeExtract %ushort %num_0 1
+        %121 =   OpCompositeExtract %ushort %den_0 1
+        %122 =   OpIEqual %bool %121 %123
+                 OpSelectionMerge %119 Flatten
+                 OpBranchConditional %122 %119 %118
 
-        %120 =     OpLabel
-        %126 =       OpUMod %ushort %122 %123
-                     OpBranch %121
+        %118 =     OpLabel
+        %124 =       OpUMod %ushort %120 %121
+                     OpBranch %119
 
-        %121 = OpLabel
-        %127 =   OpPhi %ushort %ushort_65535 %111 %126 %120
-        %128 =   OpCompositeInsert %v2ushort %127 %119 1
-                 OpReturnValue %128
+        %119 = OpLabel
+        %125 =   OpPhi %ushort %ushort_65535 %110 %124 %118
+        %126 =   OpCompositeInsert %v2ushort %125 %117 1
+                 OpReturnValue %126
                OpFunctionEnd
 

@@ -26,13 +26,14 @@ void main()
 ; SPIR-V
 ; Version: 1.6
 ; Generator: Unknown(30017); 21022
-; Bound: 42
+; Bound: 41
 ; Schema: 0
 OpCapability Shader
 OpCapability GroupNonUniform
 OpCapability GroupNonUniformShuffle
 OpCapability GroupNonUniformQuad
-OpMemoryModel Logical GLSL450
+OpCapability VulkanMemoryModel
+OpMemoryModel Logical Vulkan
 OpEntryPoint Fragment %3 "main" %8 %11 %13 %28
 OpExecutionMode %3 OriginUpperLeft
 OpName %3 "main"
@@ -58,6 +59,7 @@ OpDecorate %28 Flat
 %13 = OpVariable %12 Output
 %15 = OpTypePointer Input %5
 %17 = OpConstant %9 0
+%20 = OpUndef %6
 %22 = OpConstant %9 1
 %26 = OpConstant %9 3
 %27 = OpConstant %9 2
@@ -66,7 +68,6 @@ OpDecorate %28 Flat
 %36 = OpTypePointer Output %5
 %3 = OpFunction %1 None %2
 %4 = OpLabel
-%20 = OpUndef %6
 OpBranch %40
 %40 = OpLabel
 %14 = OpLoad %9 %11

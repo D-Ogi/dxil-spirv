@@ -93,6 +93,11 @@ void Converter::set_patch_location_offset(uint32_t offset)
 	impl->patch_location_offset = offset;
 }
 
+void Converter::set_can_feed_rasterizer(bool enable)
+{
+	impl->can_feed_rasterizer = enable;
+}
+
 void Converter::get_workgroup_dimensions(uint32_t &x, uint32_t &y, uint32_t &z) const
 {
 	x = impl->execution_mode_meta.workgroup_threads[0];
@@ -105,11 +110,21 @@ uint32_t Converter::get_patch_vertex_count() const
 	return impl->execution_mode_meta.stage_input_num_vertex;
 }
 
+uint32_t Converter::get_gs_input_patch_control_points() const
+{
+	return impl->execution_mode_meta.gs_input_patch_control_points;
+}
+
 void Converter::get_compute_wave_size_range(uint32_t &min, uint32_t &max, uint32_t &preferred) const
 {
 	min = impl->execution_mode_meta.wave_size_min;
 	max = impl->execution_mode_meta.wave_size_max;
 	preferred = impl->execution_mode_meta.wave_size_preferred;
+}
+
+uint32_t Converter::get_group_shared_limit_bytes() const
+{
+	return impl->execution_mode_meta.group_shared_limit_bytes;
 }
 
 uint32_t Converter::get_compute_heuristic_max_wave_size() const
@@ -165,11 +180,33 @@ ConvertedFunction Converter::convert_entry_point()
 	return impl->convert_entry_point();
 }
 
+ConvertedFunction::Function Converter::create_rov_main_wrapper(CFGNodePool &pool)
+{
+	return impl->create_rov_main_wrapper(pool);
+}
+
 template <typename T = uint32_t>
 static T get_constant_metadata(const llvm::MDNode *node, unsigned index)
 {
 	return T(
 	    llvm::cast<llvm::ConstantAsMetadata>(node->getOperand(index))->getValue()->getUniqueInteger().getSExtValue());
+}
+
+static bool get_resource_tag(const llvm::MDNode *tags, DXIL::ResourceTag tag, uint32_t &value)
+{
+	if (!tags)
+		return false;
+
+	for (unsigned i = 0; i + 1 < tags->getNumOperands(); i += 2)
+	{
+		if (get_constant_metadata(tags, i) == tag)
+		{
+			value = get_constant_metadata(tags, i + 1);
+			return true;
+		}
+	}
+
+	return false;
 }
 
 static String get_string_metadata(const llvm::MDNode *node, unsigned index)
@@ -369,6 +406,10 @@ spv::Id Converter::Impl::create_ubo_variable(const RawDeclaration &raw_decl, uin
 
 	unsigned element_size = raw_width_to_bits(raw_decl.width) * raw_decl.vecsize / 8;
 	unsigned array_length = (cbv_size + element_size - 1) / element_size;
+
+	// Broken compiler case. Just infer the maximum 64K since there isn't much we can infer and it doesn't hurt anything.
+	if (array_length == 0)
+		array_length = 64 * 1024 / element_size;
 
 	// It seems like we will have to bitcast ourselves away from vec4 here after loading.
 	spv::Id size_id = builder.makeUintConstant(array_length, false);
@@ -909,15 +950,16 @@ void Converter::Impl::register_resource_meta_reference(const llvm::MDOperand &op
 	}
 }
 
-bool Converter::Impl::emit_resources_global_mapping(DXIL::ResourceType type, const llvm::MDNode *node)
+bool Converter::Impl::emit_resources_global_mapping(DXIL::ResourceType type, const llvm::MDNode *node,
+                                                    unsigned index_offset, bool is_primary)
 {
 	unsigned num_resources = node->getNumOperands();
 	for (unsigned i = 0; i < num_resources; i++)
 	{
 		auto *resource = llvm::cast<llvm::MDNode>(node->getOperand(i));
-		unsigned index = get_constant_metadata(resource, 0);
+		unsigned index = index_offset + get_constant_metadata(resource, 0);
 
-		if (type == DXIL::ResourceType::UAV)
+		if (type == DXIL::ResourceType::UAV && is_primary)
 		{
 			unsigned bind_space = get_constant_metadata(resource, 3);
 			unsigned bind_register = get_constant_metadata(resource, 4);
@@ -938,6 +980,73 @@ bool Converter::Impl::emit_resources_global_mapping(DXIL::ResourceType type, con
 		register_resource_meta_reference(resource->getOperand(1), type, index);
 	}
 	return true;
+}
+
+bool Converter::Impl::register_module_resource_table(const llvm::Module *mod)
+{
+	if (!mod)
+		return true;
+
+	if (module_to_resource_table.count(mod) != 0)
+		return true;
+
+	ModuleResourceTable table = {};
+	table.module = mod;
+
+	for (unsigned r = 0; r < 4; r++)
+		table.index_offset[r] = unsigned(unified_resource_md[r].size());
+
+	auto *resource_meta = mod->getNamedMetadata("dx.resources");
+	if (resource_meta && resource_meta->getNumOperands() > 0 && resource_meta->getOperand(0))
+	{
+		auto *metas = resource_meta->getOperand(0);
+		for (unsigned r = 0; r < 4; r++)
+		{
+			if (!metas->getOperand(r))
+				continue;
+
+			auto *entries = llvm::dyn_cast<llvm::MDNode>(metas->getOperand(r));
+			if (!entries)
+				continue;
+
+			table.type_metas[r] = entries;
+
+			unsigned num_entries = entries->getNumOperands();
+			for (unsigned i = 0; i < num_entries; i++)
+			{
+				auto *entry = llvm::cast<llvm::MDNode>(entries->getOperand(i));
+				unsigned unified_index = table.index_offset[r] + get_constant_metadata(entry, 0);
+				if (unified_resource_md[r].size() <= unified_index)
+					unified_resource_md[r].resize(unified_index + 1, nullptr);
+				unified_resource_md[r][unified_index] = entry;
+			}
+
+			bool is_primary = (mod == &bitcode_parser.get_module());
+			if (!emit_resources_global_mapping(static_cast<DXIL::ResourceType>(r), entries,
+			                                   table.index_offset[r], is_primary))
+				return false;
+		}
+	}
+
+	size_t table_index = resource_tables.size();
+	resource_tables.push_back(table);
+	module_to_resource_table[mod] = table_index;
+	return true;
+}
+
+unsigned Converter::Impl::map_local_resource_index(DXIL::ResourceType type, unsigned local_index) const
+{
+	const auto &mod = get_current_module();
+	auto itr = module_to_resource_table.find(&mod);
+	if (itr == module_to_resource_table.end())
+		return local_index;
+	return resource_tables[itr->second].index_offset[uint32_t(type)] + local_index;
+}
+
+void Converter::Impl::mark_external_resource_active(DXIL::ResourceType type, unsigned unified_index)
+{
+	if (&get_current_module() != &bitcode_parser.get_module())
+		active_external_resources[uint32_t(type)].insert(unified_index);
 }
 
 spv::Id Converter::Impl::get_physical_pointer_block_type(spv::Id base_type_id, const PhysicalPointerMeta &meta)
@@ -1253,7 +1362,8 @@ void Converter::Impl::emit_root_parameter_index_from_push_index(const char *tag,
 	b.addExternal(std::move(inst));
 }
 
-bool Converter::Impl::emit_srvs(const llvm::MDNode *srvs, const llvm::MDNode *refl)
+bool Converter::Impl::emit_srvs(const llvm::MDNode *srvs, const llvm::MDNode *refl,
+                                unsigned index_offset, bool external_module)
 {
 	auto &builder = spirv_module.get_builder();
 	unsigned num_srvs = srvs->getNumOperands();
@@ -1261,25 +1371,35 @@ bool Converter::Impl::emit_srvs(const llvm::MDNode *srvs, const llvm::MDNode *re
 	for (unsigned i = 0; i < num_srvs; i++)
 	{
 		auto *srv = llvm::cast<llvm::MDNode>(srvs->getOperand(i));
+		unsigned index = index_offset + get_constant_metadata(srv, 0);
 
 		auto var_meta = get_resource_variable_meta(srv);
-		if (!var_meta.is_active)
+		if (external_module)
+		{
+			if ((!var_meta.is_lib_variable || !var_meta.is_active) &&
+			    active_external_resources[uint32_t(DXIL::ResourceType::SRV)].count(index) == 0)
+				continue;
+		}
+		else if (!var_meta.is_active)
+		{
 			continue;
+		}
 
-		unsigned index = get_constant_metadata(srv, 0);
 		auto name = get_resource_name_metadata(srv, refl);
 		unsigned bind_space = get_constant_metadata(srv, 3);
 		unsigned bind_register = get_constant_metadata(srv, 4);
 		unsigned range_size = get_constant_metadata(srv, 5);
 
-		if (bind_register == UINT32_MAX && bind_space == UINT32_MAX)
+		if (bind_register == UINT32_MAX)
 		{
-			// This seems to be possible in RT shaders when explicit register() is missing?
+			// Unassigned register (for example, an RT library resource without explicit register()).
+			// bind_space == UINT32_MAX (0xFFFFFFFF, D3D12_OS_RESERVED_REGISTER_SPACE_VALUES_END)
+			// is legal in D3D12 and used by Debug Layer GPU-Based Validation.
 			LOGE("Nonsensical SRV binding detected.\n");
 			return false;
 		}
 
-		auto resource_kind = static_cast<DXIL::ResourceKind>(get_constant_metadata(srv, 6));
+		auto resource_kind = DXIL::normalize_resource_kind(static_cast<DXIL::ResourceKind>(get_constant_metadata(srv, 6)));
 
 		llvm::MDNode *tags = nullptr;
 		if (srv->getNumOperands() >= 9 && srv->getOperand(8))
@@ -1288,20 +1408,19 @@ bool Converter::Impl::emit_srvs(const llvm::MDNode *srvs, const llvm::MDNode *re
 		auto actual_component_type = DXIL::ComponentType::U32;
 		auto effective_component_type = actual_component_type;
 
-		unsigned stride = 0;
+		uint32_t element_type = 0;
+		uint32_t stride = 0;
 
-		if (tags && get_constant_metadata(tags, 0) == 0)
+		if (get_resource_tag(tags, DXIL::TypedBufferElementTypeTag, element_type))
 		{
 			// Sampled format.
-			actual_component_type = normalize_component_type(static_cast<DXIL::ComponentType>(get_constant_metadata(tags, 1)));
+			actual_component_type = normalize_component_type(static_cast<DXIL::ComponentType>(element_type));
 			effective_component_type = get_effective_typed_resource_type(actual_component_type);
 		}
 		else
 		{
 			// Structured/Raw buffers, just use uint for good measure, we'll bitcast as needed.
-			// Field 1 is stride, but we don't care about that unless we will support an SSBO path.
-			if (tags)
-				stride = get_constant_metadata(tags, 1);
+			get_resource_tag(tags, DXIL::StructuredBufferElementStrideTag, stride);
 		}
 
 		unsigned alignment = resource_kind == DXIL::ResourceKind::RawBuffer ? 16 : (stride & -int(stride));
@@ -1335,6 +1454,37 @@ bool Converter::Impl::emit_srvs(const llvm::MDNode *srvs, const llvm::MDNode *re
 		}
 
 		auto &access_meta = srv_access_tracking[index];
+		bool force_scalar_alignment = vulkan_binding.buffer_binding.force_scalar_alignment;
+
+		// Vulkan does not support this as-is.
+		// Need to either fallback to the texel buffer alias (for heap descriptor),
+		// or hallucinate. Root descriptors don't support sparse feedback.
+		bool raw_sparse_feedback_fallback =
+				(resource_kind == DXIL::ResourceKind::RawBuffer ||
+				 resource_kind == DXIL::ResourceKind::StructuredBuffer) &&
+				vulkan_binding.buffer_binding.descriptor_type == VulkanDescriptorType::SSBO &&
+				access_meta.prefers_texel_buffer_alias();
+
+		if (raw_sparse_feedback_fallback)
+		{
+			// Try to find a sibling and use the sibling texel buffer instead.
+			// It would be possible in theory to use dual descriptors, but the amount of work
+			// to plumb that through is prohibitively annoying.
+			// No known content actually uses raw buffers + feedback, since we have failed that call for 6+ years.
+			// NVIDIA d3d12 drivers also don't seem to deal with it correctly, so we can probably
+			// justify being a little loose with it.
+			// 16-bit and 64-bit load-store would break if it were combined with feedback,
+			// but that's even less likely to come up in practice ...
+			auto d3d_texel_binding = d3d_binding;
+			d3d_texel_binding.kind = DXIL::ResourceKind::TypedBuffer;
+			d3d_texel_binding.alignment = 0;
+			VulkanSRVBinding vulkan_texel_binding = {};
+			if (need_resource_remapping && resource_mapping_iface &&
+			    resource_mapping_iface->remap_srv(d3d_texel_binding, vulkan_texel_binding))
+			{
+				vulkan_binding = vulkan_texel_binding;
+			}
+		}
 
 		AliasedAccess aliased_access;
 		if (!analyze_aliased_access(access_meta,
@@ -1432,6 +1582,7 @@ bool Converter::Impl::emit_srvs(const llvm::MDNode *srvs, const llvm::MDNode *re
 				ref.bindless = true;
 				ref.local_root_signature_entry = local_root_signature_entry;
 				ref.resource_kind = resource_kind;
+				ref.force_scalar_alignment = force_scalar_alignment;
 			}
 			else
 			{
@@ -1449,6 +1600,7 @@ bool Converter::Impl::emit_srvs(const llvm::MDNode *srvs, const llvm::MDNode *re
 				ref.stride = stride;
 				ref.local_root_signature_entry = local_root_signature_entry;
 				ref.resource_kind = resource_kind;
+				ref.force_scalar_alignment = force_scalar_alignment;
 
 				if (range_size != 1)
 				{
@@ -1473,6 +1625,9 @@ bool Converter::Impl::emit_srvs(const llvm::MDNode *srvs, const llvm::MDNode *re
 			ref.push_constant_member = vulkan_binding.buffer_binding.root_constant_index;
 			ref.stride = stride;
 			ref.resource_kind = resource_kind;
+			// This is out of spec, but games rely on this.
+			// At least there is no robustness requirement here. Only affects NV to our knowledge.
+			ref.force_scalar_alignment = force_scalar_alignment;
 
 			if (options.extended_non_semantic_info)
 				emit_root_parameter_index_from_push_index("SRV", ref.push_constant_member, 8, true);
@@ -1517,6 +1672,7 @@ bool Converter::Impl::emit_srvs(const llvm::MDNode *srvs, const llvm::MDNode *re
 			ref.bindless = true;
 			ref.base_resource_is_array = range_size != 1;
 			ref.resource_kind = resource_kind;
+			ref.force_scalar_alignment = force_scalar_alignment;
 
 			if (options.extended_non_semantic_info)
 				emit_root_parameter_index_from_push_index("ResourceTable", vulkan_binding.buffer_binding.root_constant_index, 4, false);
@@ -1627,6 +1783,7 @@ bool Converter::Impl::emit_srvs(const llvm::MDNode *srvs, const llvm::MDNode *re
 			ref.base_resource_is_array = range_size != 1;
 			ref.stride = stride;
 			ref.resource_kind = resource_kind;
+			ref.force_scalar_alignment = force_scalar_alignment;
 
 			// Counteract any offsets.
 			if (range_size != 1 && !var_meta.is_lib_variable)
@@ -1641,6 +1798,7 @@ bool Converter::Impl::emit_srvs(const llvm::MDNode *srvs, const llvm::MDNode *re
 				meta.var_id = ref.var_id;
 				meta.storage = storage;
 				meta.component_type = actual_component_type;
+				ref.force_scalar_alignment = force_scalar_alignment;
 
 				if (aliased_access.override_primary_component_types)
 				{
@@ -1659,6 +1817,7 @@ bool Converter::Impl::emit_srvs(const llvm::MDNode *srvs, const llvm::MDNode *re
 				meta.stride = stride;
 				meta.var_id = var.var_id;
 				meta.storage = storage;
+				ref.force_scalar_alignment = force_scalar_alignment;
 			}
 		}
 	}
@@ -1781,7 +1940,8 @@ bool Converter::Impl::get_uav_image_format(DXIL::ResourceKind resource_kind,
 	return true;
 }
 
-bool Converter::Impl::emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *refl)
+bool Converter::Impl::emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *refl,
+                                unsigned index_offset, bool external_module)
 {
 	auto &builder = spirv_module.get_builder();
 	unsigned num_uavs = uavs->getNumOperands();
@@ -1789,20 +1949,30 @@ bool Converter::Impl::emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *re
 	for (unsigned i = 0; i < num_uavs; i++)
 	{
 		auto *uav = llvm::cast<llvm::MDNode>(uavs->getOperand(i));
+		unsigned index = index_offset + get_constant_metadata(uav, 0);
 
 		auto var_meta = get_resource_variable_meta(uav);
-		if (!var_meta.is_active)
+		if (external_module)
+		{
+			if ((!var_meta.is_lib_variable || !var_meta.is_active) &&
+			    active_external_resources[uint32_t(DXIL::ResourceType::UAV)].count(index) == 0)
+				continue;
+		}
+		else if (!var_meta.is_active)
+		{
 			continue;
+		}
 
-		unsigned index = get_constant_metadata(uav, 0);
 		auto name = get_resource_name_metadata(uav, refl);
 		unsigned bind_space = get_constant_metadata(uav, 3);
 		unsigned bind_register = get_constant_metadata(uav, 4);
 		unsigned range_size = get_constant_metadata(uav, 5);
 
-		if (bind_register == UINT32_MAX && bind_space == UINT32_MAX)
+		if (bind_register == UINT32_MAX)
 		{
-			// This seems to be possible in RT shaders when explicit register() is missing?
+			// Unassigned register (for example, an RT library resource without explicit register()).
+			// bind_space == UINT32_MAX (0xFFFFFFFF, D3D12_OS_RESERVED_REGISTER_SPACE_VALUES_END)
+			// is legal in D3D12 and used by Debug Layer GPU-Based Validation.
 			LOGE("Nonsensical UAV binding detected.\n");
 			return false;
 		}
@@ -1818,12 +1988,14 @@ bool Converter::Impl::emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *re
 
 		// ROV implies coherent in Vulkan memory models.
 		bool globally_coherent = get_constant_metadata(uav, 7) != 0 || is_rov;
+		bool locally_coherent = false;
 
 		llvm::MDNode *tags = nullptr;
 		if (uav->getNumOperands() >= 11 && uav->getOperand(10))
 			tags = llvm::dyn_cast<llvm::MDNode>(uav->getOperand(10));
 
-		unsigned stride = 0;
+		uint32_t element_type = 0;
+		uint32_t stride = 0;
 		spv::ImageFormat format = spv::ImageFormatUnknown;
 
 		auto actual_component_type = DXIL::ComponentType::U32;
@@ -1840,23 +2012,22 @@ bool Converter::Impl::emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *re
 			has_counter = true;
 
 		// If the shader has device-memory memory barriers, we need to support this.
-		// GLSL450 memory model does not do this for us by default.
+		// GLSL450 or Vulkan memory model does not do this for us by default.
 		//   coherent: memory variable where reads and writes are coherent with reads and
 		//             writes from other shader invocations
-		// We have two options:
-		// - slap Coherent on it.
-		// - Use Vulkan memory model and make use of MakeVisibleKHR/MakeAvailableKHR flags in a OpMemoryBarrier.
-		//   This would flush and invalidate any incoherent caches as necessary.
-		// For now, slapping coherent on all UAVs is good enough.
-		// When we move to full Vulkan memory model we can do a slightly better job.
-		// If no UAV actually needs globallycoherent we can demote any barriers to workgroup barriers,
-		// which is hopefully more optimal if the compiler understands the intent ...
-		// Only promote resources which actually need some kind of coherence.
-		if (shader_analysis.require_uav_thread_group_coherence &&
-		    access_meta.has_written && access_meta.has_read &&
-		    execution_mode_meta.memory_model == spv::MemoryModelGLSL450)
+		// For VkMM, always use MakeVisible/MakeAvailable when accessing these resources,
+		// and use either QueueFamily or Workgroup scope for the auto-visibility.
+		if (shader_analysis.require_uav_thread_group_coherence && access_meta.has_written && access_meta.has_read)
 		{
-			globally_coherent = true;
+			if (execution_mode_meta.memory_model == spv::MemoryModelGLSL450)
+			{
+				globally_coherent = true;
+			}
+			else if (execution_mode_meta.memory_model == spv::MemoryModelVulkan && !globally_coherent &&
+			         stage_supports_workgroups(*this))
+			{
+				locally_coherent = true;
+			}
 		}
 
 		if (resource_kind == DXIL::ResourceKind::FeedbackTexture2D ||
@@ -1866,25 +2037,33 @@ bool Converter::Impl::emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *re
 			actual_component_type = DXIL::ComponentType::U64;
 			effective_component_type = get_effective_typed_resource_type(actual_component_type);
 		}
-		else if (tags && get_constant_metadata(tags, 0) == 0)
+		else if (get_resource_tag(tags, DXIL::TypedBufferElementTypeTag, element_type))
 		{
 			// Sampled format.
-			actual_component_type = normalize_component_type(static_cast<DXIL::ComponentType>(get_constant_metadata(tags, 1)));
+			actual_component_type = normalize_component_type(static_cast<DXIL::ComponentType>(element_type));
 			if (access_meta.has_atomic_64bit)
 			{
 				// The component type in DXIL is u32, even if the resource itself is u64 in meta reflection data ...
 				// This is also the case for signed components. Always use R64UI here.
 				actual_component_type = DXIL::ComponentType::U64;
 			}
+			else if (access_meta.has_atomic && !access_meta.has_nvapi_atomic_float &&
+			         actual_component_type == DXIL::ComponentType::F32)
+			{
+				// We cannot lean on float atomics, since we need to support bitwise compare-exchange in this mode.
+				// SM 6.6 float atomics only support bitwise operations like (bit-compare) exchange, etc.
+				// This is a bit out of spec since we're interpreting F32 descriptor as U32,
+				// but in practice it should be "fine", and this code pattern is only known to happen
+				// in targeted tests anyway ...
+				actual_component_type = DXIL::ComponentType::U32;
+			}
 			effective_component_type = get_effective_typed_resource_type(actual_component_type);
 		}
 		else
 		{
 			// Structured/Raw buffers, just use uint for good measure, we'll bitcast as needed.
-			// Field 1 is stride, but we don't care about that unless we will support an SSBO path.
 			format = spv::ImageFormatR32ui;
-			if (tags)
-				stride = get_constant_metadata(tags, 1);
+			get_resource_tag(tags, DXIL::StructuredBufferElementStrideTag, stride);
 		}
 
 		unsigned alignment = resource_kind == DXIL::ResourceKind::RawBuffer ? 16 : (stride & -int(stride));
@@ -1921,6 +2100,31 @@ bool Converter::Impl::emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *re
 				return false;
 			}
 		}
+
+		// Vulkan does not support this as-is.
+		// Need to either fallback to the texel buffer alias (for heap descriptor),
+		// or hallucinate. Root descriptors don't support sparse feedback.
+		bool raw_sparse_feedback_fallback =
+				!has_counter &&
+				(resource_kind == DXIL::ResourceKind::RawBuffer ||
+				 resource_kind == DXIL::ResourceKind::StructuredBuffer) &&
+				vulkan_binding.buffer_binding.descriptor_type == VulkanDescriptorType::SSBO &&
+				access_meta.prefers_texel_buffer_alias();
+
+		if (raw_sparse_feedback_fallback)
+		{
+			auto d3d_texel_binding = d3d_binding;
+			d3d_texel_binding.binding.kind = DXIL::ResourceKind::TypedBuffer;
+			d3d_texel_binding.binding.alignment = 0;
+			VulkanUAVBinding vulkan_texel_binding = {};
+			if (need_resource_remapping && resource_mapping_iface &&
+				resource_mapping_iface->remap_uav(d3d_texel_binding, vulkan_texel_binding))
+			{
+				vulkan_binding = vulkan_texel_binding;
+			}
+		}
+
+		bool force_scalar_alignment = vulkan_binding.buffer_binding.force_scalar_alignment;
 
 		AliasedAccess aliased_access;
 		if (!analyze_aliased_access(access_meta,
@@ -2024,7 +2228,8 @@ bool Converter::Impl::emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *re
 		{
 			// For UAV we just slap it on everything.
 			vkmm.non_private = true;
-			vkmm.auto_visibility = globally_coherent || is_rov;
+			vkmm.auto_visibility = globally_coherent || locally_coherent || is_rov;
+			vkmm.scope = locally_coherent ? spv::ScopeWorkgroup : spv::ScopeQueueFamily;
 		}
 
 		if (local_root_signature_entry >= 0)
@@ -2073,6 +2278,7 @@ bool Converter::Impl::emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *re
 				ref.local_root_signature_entry = local_root_signature_entry;
 				ref.resource_kind = resource_kind;
 				ref.vkmm = vkmm;
+				ref.force_scalar_alignment = force_scalar_alignment;
 
 				if (has_counter)
 				{
@@ -2114,6 +2320,7 @@ bool Converter::Impl::emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *re
 				ref.local_root_signature_entry = local_root_signature_entry;
 				ref.resource_kind = resource_kind;
 				ref.vkmm = vkmm;
+				ref.force_scalar_alignment = force_scalar_alignment;
 
 				if (range_size != 1)
 				{
@@ -2140,6 +2347,7 @@ bool Converter::Impl::emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *re
 			ref.stride = stride;
 			ref.resource_kind = resource_kind;
 			ref.vkmm = vkmm;
+			ref.force_scalar_alignment = force_scalar_alignment;
 
 			if (options.extended_non_semantic_info)
 				emit_root_parameter_index_from_push_index("UAV", ref.push_constant_member, 8, true);
@@ -2283,6 +2491,7 @@ bool Converter::Impl::emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *re
 			ref.base_resource_is_array = range_size != 1;
 			ref.resource_kind = resource_kind;
 			ref.vkmm = vkmm;
+			ref.force_scalar_alignment = force_scalar_alignment;
 
 			// Counteract any offsets.
 			if (range_size != 1 && !var_meta.is_lib_variable)
@@ -2368,6 +2577,7 @@ bool Converter::Impl::emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *re
 				meta.storage = storage;
 				meta.component_type = actual_component_type;
 				meta.vkmm = vkmm;
+				ref.force_scalar_alignment = force_scalar_alignment;
 
 				if (aliased_access.override_primary_component_types)
 				{
@@ -2387,6 +2597,7 @@ bool Converter::Impl::emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *re
 				meta.component_type = raw_width_to_component_type(var.declaration.type, var.declaration.width);
 				meta.raw_component_vecsize = var.declaration.vecsize;
 				meta.vkmm = vkmm;
+				ref.force_scalar_alignment = force_scalar_alignment;
 			}
 		}
 	}
@@ -2394,7 +2605,8 @@ bool Converter::Impl::emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *re
 	return true;
 }
 
-bool Converter::Impl::emit_cbvs(const llvm::MDNode *cbvs, const llvm::MDNode *refl)
+bool Converter::Impl::emit_cbvs(const llvm::MDNode *cbvs, const llvm::MDNode *refl,
+                                unsigned index_offset, bool external_module)
 {
 	auto &builder = spirv_module.get_builder();
 	unsigned num_cbvs = cbvs->getNumOperands();
@@ -2402,20 +2614,39 @@ bool Converter::Impl::emit_cbvs(const llvm::MDNode *cbvs, const llvm::MDNode *re
 	for (unsigned i = 0; i < num_cbvs; i++)
 	{
 		auto *cbv = llvm::cast<llvm::MDNode>(cbvs->getOperand(i));
-		auto var_meta = get_resource_variable_meta(cbv);
-		if (!var_meta.is_active)
-			continue;
+		unsigned index = index_offset + get_constant_metadata(cbv, 0);
 
-		unsigned index = get_constant_metadata(cbv, 0);
+		auto var_meta = get_resource_variable_meta(cbv);
+		if (external_module)
+		{
+			if ((!var_meta.is_lib_variable || !var_meta.is_active) &&
+			    active_external_resources[uint32_t(DXIL::ResourceType::CBV)].count(index) == 0)
+				continue;
+		}
+		else if (!var_meta.is_active)
+		{
+			continue;
+		}
+
 		auto name = get_resource_name_metadata(cbv, refl);
 		unsigned bind_space = get_constant_metadata(cbv, 3);
 		unsigned bind_register = get_constant_metadata(cbv, 4);
 		unsigned range_size = get_constant_metadata(cbv, 5);
 		unsigned cbv_size = get_constant_metadata(cbv, 6);
 
-		if (bind_register == UINT32_MAX && bind_space == UINT32_MAX)
+		// Declare dynamically indexed CBV with the maximum possible size so that drivers
+		// can't optimize based on the array size, some games rely on OOB indexing here.
+		auto tracking = cbv_access_tracking.find(index);
+		bool dynamically_indexed = false;
+
+		if (tracking != cbv_access_tracking.end())
+			dynamically_indexed = tracking->second.dynamically_indexed_cbv;
+
+		if (bind_register == UINT32_MAX)
 		{
-			// This seems to be possible in RT shaders when explicit register() is missing?
+			// Unassigned register (for example, an RT library resource without explicit register()).
+			// bind_space == UINT32_MAX (0xFFFFFFFF, D3D12_OS_RESERVED_REGISTER_SPACE_VALUES_END)
+			// is legal in D3D12 and used by Debug Layer GPU-Based Validation.
 			LOGE("Nonsensical CBV binding detected.\n");
 			return false;
 		}
@@ -2603,12 +2834,14 @@ bool Converter::Impl::emit_cbvs(const llvm::MDNode *cbvs, const llvm::MDNode *re
 			if (aliased_access.requires_alias_decoration)
 			{
 				ref.var_alias_group = create_ubo_variable_alias_group(
-						aliased_access.raw_declarations, range_size, name, cbv_size);
+						aliased_access.raw_declarations, range_size, name,
+						dynamically_indexed ? 0u : cbv_size);
 			}
 			else
 			{
 				assert(aliased_access.raw_declarations.size() == 1);
-				ref.var_id = create_ubo_variable(aliased_access.raw_declarations.front(), range_size, name, cbv_size);
+				ref.var_id = create_ubo_variable(aliased_access.raw_declarations.front(), range_size, name,
+					dynamically_indexed ? 0u : cbv_size);
 			}
 
 			ref.base_resource_is_array = range_size != 1;
@@ -2656,7 +2889,8 @@ bool Converter::Impl::emit_cbvs(const llvm::MDNode *cbvs, const llvm::MDNode *re
 	return true;
 }
 
-bool Converter::Impl::emit_samplers(const llvm::MDNode *samplers, const llvm::MDNode *refl)
+bool Converter::Impl::emit_samplers(const llvm::MDNode *samplers, const llvm::MDNode *refl,
+                                    unsigned index_offset, bool external_module)
 {
 	auto &builder = spirv_module.get_builder();
 	unsigned num_samplers = samplers->getNumOperands();
@@ -2664,20 +2898,30 @@ bool Converter::Impl::emit_samplers(const llvm::MDNode *samplers, const llvm::MD
 	for (unsigned i = 0; i < num_samplers; i++)
 	{
 		auto *sampler = llvm::cast<llvm::MDNode>(samplers->getOperand(i));
+		unsigned index = index_offset + get_constant_metadata(sampler, 0);
 
 		auto var_meta = get_resource_variable_meta(sampler);
-		if (!var_meta.is_active)
+		if (external_module)
+		{
+			if ((!var_meta.is_lib_variable || !var_meta.is_active) &&
+			    active_external_resources[uint32_t(DXIL::ResourceType::Sampler)].count(index) == 0)
+				continue;
+		}
+		else if (!var_meta.is_active)
+		{
 			continue;
+		}
 
-		unsigned index = get_constant_metadata(sampler, 0);
 		auto name = get_resource_name_metadata(sampler, refl);
 		unsigned bind_space = get_constant_metadata(sampler, 3);
 		unsigned bind_register = get_constant_metadata(sampler, 4);
 		unsigned range_size = get_constant_metadata(sampler, 5);
 
-		if (bind_register == UINT32_MAX && bind_space == UINT32_MAX)
+		if (bind_register == UINT32_MAX)
 		{
-			// This seems to be possible in RT shaders when explicit register() is missing?
+			// Unassigned register (for example, an RT library resource without explicit register()).
+			// bind_space == UINT32_MAX (0xFFFFFFFF, D3D12_OS_RESERVED_REGISTER_SPACE_VALUES_END)
+			// is legal in D3D12 and used by Debug Layer GPU-Based Validation.
 			LOGE("Nonsensical Sampler binding detected.\n");
 			return false;
 		}
@@ -2824,7 +3068,7 @@ bool Converter::Impl::scan_srvs(ResourceRemappingInterface *iface, const llvm::M
 		unsigned bind_space = get_constant_metadata(srv, 3);
 		unsigned bind_register = get_constant_metadata(srv, 4);
 		unsigned range_size = get_constant_metadata(srv, 5);
-		auto resource_kind = static_cast<DXIL::ResourceKind>(get_constant_metadata(srv, 6));
+		auto resource_kind = DXIL::normalize_resource_kind(static_cast<DXIL::ResourceKind>(get_constant_metadata(srv, 6)));
 
 		D3DBinding d3d_binding = { stage, resource_kind, index, bind_space, bind_register, range_size };
 		VulkanSRVBinding vulkan_binding = {};
@@ -2903,57 +3147,60 @@ bool Converter::Impl::require_arrayed_root_constants() const
 	if (!resource_mapping_iface)
 		return false;
 
-	auto &module = bitcode_parser.get_module();
-	auto *resource_meta = module.getNamedMetadata("dx.resources");
-	if (!resource_meta)
-		return false;
-
-	auto *metas = resource_meta->getOperand(0);
-	if (!metas->getOperand(2))
-		return false;
-
-	auto *cbvs = llvm::dyn_cast<llvm::MDNode>(metas->getOperand(2));
-	if (!cbvs)
-		return false;
-
-	unsigned num_cbvs = cbvs->getNumOperands();
-	for (unsigned i = 0; i < num_cbvs; i++)
+	for (size_t table_idx = 0; table_idx < resource_tables.size(); table_idx++)
 	{
-		auto *cbv = llvm::cast<llvm::MDNode>(cbvs->getOperand(i));
-		auto var_meta = get_resource_variable_meta(cbv);
-		if (!var_meta.is_active)
+		const auto &table = resource_tables[table_idx];
+		const llvm::MDNode *cbvs = table.type_metas[uint32_t(DXIL::ResourceType::CBV)];
+		if (!cbvs)
 			continue;
 
-		unsigned index = get_constant_metadata(cbv, 0);
+		bool external_module = table_idx != 0;
+		unsigned num_cbvs = cbvs->getNumOperands();
+		for (unsigned i = 0; i < num_cbvs; i++)
+		{
+			auto *cbv = llvm::cast<llvm::MDNode>(cbvs->getOperand(i));
+			unsigned index = table.index_offset[uint32_t(DXIL::ResourceType::CBV)] + get_constant_metadata(cbv, 0);
+			auto var_meta = get_resource_variable_meta(cbv);
+			if (external_module)
+			{
+				if ((!var_meta.is_lib_variable || !var_meta.is_active) &&
+				    active_external_resources[uint32_t(DXIL::ResourceType::CBV)].count(index) == 0)
+					continue;
+			}
+			else if (!var_meta.is_active)
+			{
+				continue;
+			}
 
-		auto itr = cbv_access_tracking.find(index);
-		if (itr == cbv_access_tracking.end())
-			continue;
+			auto itr = cbv_access_tracking.find(index);
+			if (itr == cbv_access_tracking.end())
+				continue;
 
-		unsigned bind_space = get_constant_metadata(cbv, 3);
-		unsigned bind_register = get_constant_metadata(cbv, 4);
+			unsigned bind_space = get_constant_metadata(cbv, 3);
+			unsigned bind_register = get_constant_metadata(cbv, 4);
 
-		DescriptorTableEntry local_table_entry = {};
-		int local_root_signature_entry = get_local_root_signature_entry(
-		    ResourceClass::CBV, bind_space, bind_register, local_table_entry);
-		if (local_root_signature_entry >= 0)
-			continue;
+			DescriptorTableEntry local_table_entry = {};
+			int local_root_signature_entry = get_local_root_signature_entry(
+			    ResourceClass::CBV, bind_space, bind_register, local_table_entry);
+			if (local_root_signature_entry >= 0)
+				continue;
 
-		D3DBinding d3d_binding = { get_remapping_stage(execution_model),
-			                       DXIL::ResourceKind::CBuffer,
-			                       index,
-			                       bind_space,
-			                       bind_register,
-			                       UINT32_MAX, 0 };
-		VulkanCBVBinding vulkan_binding = {};
-		vulkan_binding.buffer = { bind_space, bind_register };
-		if (!resource_mapping_iface->remap_cbv(d3d_binding, vulkan_binding))
-			continue;
-		if (!vulkan_binding.push_constant)
-			continue;
+			D3DBinding d3d_binding = { get_remapping_stage(execution_model),
+				                       DXIL::ResourceKind::CBuffer,
+				                       index,
+				                       bind_space,
+				                       bind_register,
+				                       UINT32_MAX, 0 };
+			VulkanCBVBinding vulkan_binding = {};
+			vulkan_binding.buffer = { bind_space, bind_register };
+			if (!resource_mapping_iface->remap_cbv(d3d_binding, vulkan_binding))
+				continue;
+			if (!vulkan_binding.push_constant)
+				continue;
 
-		if (itr->second.dynamically_indexed_cbv)
-			return true;
+			if (itr->second.dynamically_indexed_cbv)
+				return true;
+		}
 	}
 
 	return false;
@@ -3165,27 +3412,7 @@ int Converter::Impl::get_local_root_signature_entry(ResourceClass resource_class
 
 bool Converter::Impl::emit_resources_global_mapping()
 {
-	auto &module = bitcode_parser.get_module();
-	auto *resource_meta = module.getNamedMetadata("dx.resources");
-	if (!resource_meta)
-		return true;
-
-	auto *metas = resource_meta->getOperand(0);
-
-	if (metas->getOperand(0))
-		if (!emit_resources_global_mapping(DXIL::ResourceType::SRV, llvm::dyn_cast<llvm::MDNode>(metas->getOperand(0))))
-			return false;
-	if (metas->getOperand(1))
-		if (!emit_resources_global_mapping(DXIL::ResourceType::UAV, llvm::dyn_cast<llvm::MDNode>(metas->getOperand(1))))
-			return false;
-	if (metas->getOperand(2))
-		if (!emit_resources_global_mapping(DXIL::ResourceType::CBV, llvm::dyn_cast<llvm::MDNode>(metas->getOperand(2))))
-			return false;
-	if (metas->getOperand(3))
-		if (!emit_resources_global_mapping(DXIL::ResourceType::Sampler, llvm::dyn_cast<llvm::MDNode>(metas->getOperand(3))))
-			return false;
-
-	return true;
+	return register_module_resource_table(&bitcode_parser.get_module());
 }
 
 void Converter::Impl::get_shader_model(const llvm::Module &module, String *model, uint32_t *major, uint32_t *minor)
@@ -3216,35 +3443,20 @@ void Converter::Impl::get_shader_model(const llvm::Module &module, String *model
 Converter::Impl::RawBufferMeta
 Converter::Impl::get_raw_buffer_meta(DXIL::ResourceType resource_type, unsigned meta_index)
 {
-	auto &module = bitcode_parser.get_module();
-	auto *resource_meta = module.getNamedMetadata("dx.resources");
-	if (!resource_meta)
-		return { DXIL::ResourceKind::Invalid, 0 };
-
-	auto *metas = resource_meta->getOperand(0);
-	auto &resource_list = metas->getOperand(uint32_t(resource_type));
-	if (!resource_list)
-		return { DXIL::ResourceKind::Invalid, 0 };
-
-	auto *entries = llvm::cast<llvm::MDNode>(resource_list);
-	unsigned num_entries = entries->getNumOperands();
-	for (unsigned i = 0; i < num_entries; i++)
+	const auto &entries = unified_resource_md[uint32_t(resource_type)];
+	if (meta_index < entries.size() && entries[meta_index])
 	{
-		auto *entry = llvm::cast<llvm::MDNode>(entries->getOperand(i));
-		if (get_constant_metadata(entry, 0) == meta_index)
-		{
-			RawBufferMeta meta = {};
-			meta.kind = DXIL::ResourceKind(get_constant_metadata(entry, 6));
+		auto *entry = entries[meta_index];
+		RawBufferMeta meta = {};
+		meta.kind = DXIL::normalize_resource_kind(DXIL::ResourceKind(get_constant_metadata(entry, 6)));
 
-			unsigned tag_index = resource_type == DXIL::ResourceType::SRV ? 8 : 10;
+		unsigned tag_index = resource_type == DXIL::ResourceType::SRV ? 8 : 10;
 
-			llvm::MDNode *tags = nullptr;
-			if (entry->getNumOperands() > tag_index && entry->getOperand(tag_index))
-				tags = llvm::dyn_cast<llvm::MDNode>(entry->getOperand(tag_index));
-			if (tags)
-				meta.stride = get_constant_metadata(tags, 1);
-			return meta;
-		}
+		llvm::MDNode *tags = nullptr;
+		if (entry->getNumOperands() > tag_index && entry->getOperand(tag_index))
+			tags = llvm::dyn_cast<llvm::MDNode>(entry->getOperand(tag_index));
+		get_resource_tag(tags, DXIL::StructuredBufferElementStrideTag, meta.stride);
+		return meta;
 	}
 
 	return { DXIL::ResourceKind::Invalid, 0 };
@@ -3253,22 +3465,21 @@ Converter::Impl::get_raw_buffer_meta(DXIL::ResourceType resource_type, unsigned 
 uint32_t Converter::Impl::find_binding_meta_index(uint32_t binding_range_lo, uint32_t binding_range_hi,
                                                   uint32_t binding_space, DXIL::ResourceType resource_type)
 {
-	auto &module = bitcode_parser.get_module();
-	auto *resource_meta = module.getNamedMetadata("dx.resources");
-	if (!resource_meta)
+	const auto &module = get_current_module();
+	auto table_itr = module_to_resource_table.find(&module);
+	if (table_itr == module_to_resource_table.end())
 		return UINT32_MAX;
 
-	auto *metas = resource_meta->getOperand(0);
-	auto &resource_list = metas->getOperand(uint32_t(resource_type));
-	if (!resource_list)
+	const auto &table = resource_tables[table_itr->second];
+	const llvm::MDNode *entries = table.type_metas[uint32_t(resource_type)];
+	if (!entries)
 		return UINT32_MAX;
 
-	auto *entries = llvm::cast<llvm::MDNode>(resource_list);
 	unsigned num_entries = entries->getNumOperands();
 	for (unsigned i = 0; i < num_entries; i++)
 	{
 		auto *entry = llvm::cast<llvm::MDNode>(entries->getOperand(i));
-		uint32_t index = get_constant_metadata(entry, 0);
+		uint32_t index = table.index_offset[uint32_t(resource_type)] + get_constant_metadata(entry, 0);
 		uint32_t bind_space = get_constant_metadata(entry, 3);
 		uint32_t bind_register = get_constant_metadata(entry, 4);
 		uint32_t range_size = get_constant_metadata(entry, 5);
@@ -3636,10 +3847,21 @@ bool Converter::Impl::emit_global_heaps()
 		annotation->reference.coherent = annotation->coherent || annotation->rov;
 		annotation->reference.rov = annotation->rov;
 
+		bool locally_coherent = false;
+		if (execution_mode_meta.memory_model == spv::MemoryModelVulkan &&
+		    info.type == DXIL::ResourceType::UAV &&
+		    !annotation->coherent && !annotation->rov &&
+		    shader_analysis.require_uav_thread_group_coherence &&
+		    stage_supports_workgroups(*this))
+		{
+			locally_coherent = true;
+		}
+
 		if (execution_mode_meta.memory_model == spv::MemoryModelVulkan)
 		{
 			annotation->reference.vkmm.non_private = info.type == DXIL::ResourceType::UAV;
-			annotation->reference.vkmm.auto_visibility = annotation->coherent || annotation->rov;
+			annotation->reference.vkmm.auto_visibility = annotation->coherent || annotation->rov || locally_coherent;
+			annotation->reference.vkmm.scope = locally_coherent ? spv::ScopeWorkgroup : spv::ScopeQueueFamily;
 		}
 
 		if (aliased_access.requires_alias_decoration)
@@ -3726,13 +3948,6 @@ bool Converter::Impl::emit_resources()
 		emit_descriptor_heap_introspection_buffer();
 	}
 
-	auto &module = bitcode_parser.get_module();
-	auto *resource_meta = module.getNamedMetadata("dx.resources");
-	if (!resource_meta)
-		return true;
-
-	auto *metas = resource_meta->getOperand(0);
-
 	llvm::MDNode *reflection_metas = nullptr;
 	if (bitcode_reflection_parser)
 	{
@@ -3743,30 +3958,35 @@ bool Converter::Impl::emit_resources()
 	}
 
 	const llvm::MDNode *reflection_type_metas[4] = {};
-	const llvm::MDNode *type_metas[4] = {};
-
-	for (unsigned i = 0; i < 4; i++)
+	if (reflection_metas)
 	{
-		if (metas->getOperand(i))
-		{
-			type_metas[i] = llvm::dyn_cast<llvm::MDNode>(metas->getOperand(i));
-			if (reflection_metas)
+		for (unsigned i = 0; i < 4; i++)
+			if (reflection_metas->getOperand(i))
 				reflection_type_metas[i] = llvm::dyn_cast<llvm::MDNode>(reflection_metas->getOperand(i));
-		}
 	}
 
-	if (type_metas[0])
-		if (!emit_srvs(type_metas[0], reflection_type_metas[0]))
-			return false;
-	if (type_metas[1])
-		if (!emit_uavs(type_metas[1], reflection_type_metas[1]))
-			return false;
-	if (type_metas[2])
-		if (!emit_cbvs(type_metas[2], reflection_type_metas[2]))
-			return false;
-	if (type_metas[3])
-		if (!emit_samplers(type_metas[3], reflection_type_metas[3]))
-			return false;
+	for (size_t table_idx = 0; table_idx < resource_tables.size(); table_idx++)
+	{
+		const auto &table = resource_tables[table_idx];
+		bool external_module = table_idx != 0;
+
+		if (table.type_metas[0])
+			if (!emit_srvs(table.type_metas[0], external_module ? nullptr : reflection_type_metas[0],
+			               table.index_offset[0], external_module))
+				return false;
+		if (table.type_metas[1])
+			if (!emit_uavs(table.type_metas[1], external_module ? nullptr : reflection_type_metas[1],
+			               table.index_offset[1], external_module))
+				return false;
+		if (table.type_metas[2])
+			if (!emit_cbvs(table.type_metas[2], external_module ? nullptr : reflection_type_metas[2],
+			               table.index_offset[2], external_module))
+				return false;
+		if (table.type_metas[3])
+			if (!emit_samplers(table.type_metas[3], external_module ? nullptr : reflection_type_metas[3],
+			                   table.index_offset[3], external_module))
+				return false;
+	}
 
 	for (auto &alloc : alloca_tracking)
 	{
@@ -3910,7 +4130,7 @@ spv::Id Converter::Impl::get_padded_constant_array(spv::Id padded_type_id, const
 		{
 			llvm::Constant *c = agg->getOperand(i);
 			if (const auto *undef = llvm::dyn_cast<llvm::UndefValue>(c))
-				constituents.push_back(get_id_for_undef_constant(undef));
+				constituents.push_back(get_id_for_undef(undef));
 			else
 				constituents.push_back(get_id_for_constant(c, 0));
 		}
@@ -3922,7 +4142,7 @@ spv::Id Converter::Impl::get_padded_constant_array(spv::Id padded_type_id, const
 		{
 			llvm::Constant *c = array->getElementAsConstant(i);
 			if (const auto *undef = llvm::dyn_cast<llvm::UndefValue>(c))
-				constituents.push_back(get_id_for_undef_constant(undef));
+				constituents.push_back(get_id_for_undef(undef));
 			else
 				constituents.push_back(get_id_for_constant(c, 0));
 		}
@@ -3972,6 +4192,9 @@ spv::Id Converter::Impl::get_id_for_constant(const llvm::Constant *constant, uns
 		case 1:
 			return builder.makeBoolConstant(constant->getUniqueInteger().getZExtValue() != 0);
 
+		case 8:
+			return builder.makeUint8Constant(uint8_t(constant->getUniqueInteger().getZExtValue()));
+
 		case 16:
 			return builder.makeUint16Constant(constant->getUniqueInteger().getZExtValue());
 
@@ -4004,7 +4227,7 @@ spv::Id Converter::Impl::get_id_for_constant(const llvm::Constant *constant, uns
 			{
 				llvm::Constant *c = agg->getOperand(i);
 				if (const auto *undef = llvm::dyn_cast<llvm::UndefValue>(c))
-					constituents.push_back(get_id_for_undef_constant(undef));
+					constituents.push_back(get_id_for_undef(undef));
 				else
 					constituents.push_back(get_id_for_constant(c, 0));
 			}
@@ -4016,7 +4239,7 @@ spv::Id Converter::Impl::get_id_for_constant(const llvm::Constant *constant, uns
 			{
 				llvm::Constant *c = array->getElementAsConstant(i);
 				if (const auto *undef = llvm::dyn_cast<llvm::UndefValue>(c))
-					constituents.push_back(get_id_for_undef_constant(undef));
+					constituents.push_back(get_id_for_undef(undef));
 				else
 					constituents.push_back(get_id_for_constant(c, 0));
 			}
@@ -4028,7 +4251,7 @@ spv::Id Converter::Impl::get_id_for_constant(const llvm::Constant *constant, uns
 			{
 				llvm::Constant *c = vec->getElementAsConstant(i);
 				if (const auto *undef = llvm::dyn_cast<llvm::UndefValue>(c))
-					constituents.push_back(get_id_for_undef_constant(undef));
+					constituents.push_back(get_id_for_undef(undef));
 				else
 					constituents.push_back(get_id_for_constant(c, 0));
 			}
@@ -4045,15 +4268,6 @@ spv::Id Converter::Impl::get_id_for_constant(const llvm::Constant *constant, uns
 }
 
 spv::Id Converter::Impl::get_id_for_undef(const llvm::UndefValue *undef)
-{
-	auto &builder = spirv_module.get_builder();
-	if (shader_analysis.global_undefs)
-		return builder.createUndefinedConstant(get_type_id(undef->getType()));
-	else
-		return builder.createUndefined(get_type_id(undef->getType()));
-}
-
-spv::Id Converter::Impl::get_id_for_undef_constant(const llvm::UndefValue *undef)
 {
 	auto &builder = spirv_module.get_builder();
 	return builder.createUndefinedConstant(get_type_id(undef->getType()));
@@ -4088,6 +4302,8 @@ spv::Id Converter::Impl::get_id_for_value(const llvm::Value *value, unsigned for
 static llvm::MDNode *get_entry_point_meta(const llvm::Module &module, const char *entry)
 {
 	auto *ep_meta = module.getNamedMetadata("dx.entryPoints");
+	if (!ep_meta)
+		return nullptr;
 	unsigned num_entry_points = ep_meta->getNumOperands();
 	for (unsigned i = 0; i < num_entry_points; i++)
 	{
@@ -4137,6 +4353,8 @@ Vector<String> Converter::get_entry_points(const LLVMBCParser &parser)
 	Vector<String> result;
 	auto &module = parser.get_module();
 	auto *ep_meta = module.getNamedMetadata("dx.entryPoints");
+	if (!ep_meta)
+		return result;
 
 	unsigned num_entry_points = ep_meta->getNumOperands();
 	result.reserve(num_entry_points);
@@ -4157,10 +4375,118 @@ Vector<String> Converter::get_entry_points(const LLVMBCParser &parser)
 
 bool Converter::entry_point_matches(const String &mangled, const char *user)
 {
+	if (!user)
+		return false;
+
 	if (is_mangled_entry_point(user))
-		return mangled == user;
+		return mangled_entry_points_equal(mangled.c_str(), user);
 	else
 		return demangle_entry_point(mangled) == user;
+}
+
+Vector<String> Converter::get_defined_functions(const LLVMBCParser &parser)
+{
+	Vector<String> result;
+	auto &module = parser.get_module();
+#ifdef HAVE_LLVMBC
+	for (const llvm::Function *func : module)
+	{
+		if (!func || func->empty())
+			continue;
+		const String &name = func->getName();
+		if (strncmp(name.c_str(), "dx.op.", 6) == 0 || strncmp(name.c_str(), "llvm.", 5) == 0)
+			continue;
+		result.push_back(name);
+	}
+#else
+	for (const llvm::Function &func : module)
+	{
+		if (func.empty())
+			continue;
+		String name(func.getName().str().c_str());
+		if (strncmp(name.c_str(), "dx.op.", 6) == 0 || strncmp(name.c_str(), "llvm.", 5) == 0)
+			continue;
+		result.push_back(std::move(name));
+	}
+#endif
+	return result;
+}
+
+static llvm::Function *get_entry_point_function(llvm::MDNode *node);
+
+bool Converter::entry_has_external_calls(const LLVMBCParser &parser, const char *entry)
+{
+	auto &module = parser.get_module();
+	auto *ep_meta = get_entry_point_meta(module, entry);
+	if (!ep_meta)
+		return false;
+
+	auto *entry_func = get_entry_point_function(ep_meta);
+	if (!entry_func || entry_func->empty())
+		return false;
+
+	UnorderedSet<const llvm::Function *> visited;
+	Vector<const llvm::Function *> stack;
+	visited.insert(entry_func);
+	stack.push_back(entry_func);
+
+	while (!stack.empty())
+	{
+		const llvm::Function *cur = stack.back();
+		stack.pop_back();
+
+		for (auto &bb : *cur)
+		{
+			for (auto &inst : bb)
+			{
+				const auto *call_inst = llvm::dyn_cast<llvm::CallInst>(&inst);
+				if (!call_inst)
+					continue;
+
+				const llvm::Function *callee = call_inst->getCalledFunction();
+				if (!callee)
+					continue;
+
+				const char *name = callee->getName().data();
+				if (strncmp(name, "dx.op.", 6) == 0 || strncmp(name, "llvm.", 5) == 0)
+					continue;
+
+				if (callee->empty())
+					return true;
+
+				if (visited.insert(callee).second)
+					stack.push_back(callee);
+			}
+		}
+	}
+
+	return false;
+}
+
+bool Converter::has_function(const LLVMBCParser &parser, const char *entry)
+{
+	if (!entry)
+		return false;
+
+	auto &module = parser.get_module();
+#ifdef HAVE_LLVMBC
+	for (const llvm::Function *func : module)
+	{
+		if (!func || func->empty())
+			continue;
+		if (entry_point_matches(func->getName(), entry))
+			return true;
+	}
+#else
+	for (const llvm::Function &func : module)
+	{
+		if (func.empty())
+			continue;
+		if (entry_point_matches(String(func.getName().str().c_str()), entry))
+			return true;
+	}
+#endif
+	return false;
 }
 
 static String get_entry_point_name(llvm::MDNode *node)
@@ -4373,6 +4699,8 @@ spv::Id Converter::Impl::get_type_id(const llvm::Type *type, TypeLayoutFlags fla
 		auto *struct_type = llvm::cast<llvm::StructType>(type);
 		if (struct_type->hasName() && struct_type->getName() == "dx.types.HitObject")
 			return builder.makeVectorType(builder.makeUintType(32), 3);
+		if (options.linear_algebra && linalg_is_matrix_struct_type(struct_type))
+			return get_linalg_matrix_type_id(*this, struct_type);
 		Vector<spv::Id> member_types;
 		member_types.reserve(struct_type->getStructNumElements());
 		for (unsigned i = 0; i < struct_type->getStructNumElements(); i++)
@@ -4634,6 +4962,34 @@ bool Converter::Impl::emit_patch_variables()
 
 	unsigned num_broken_user_rows = 0;
 
+	// Pre-scan explicit user patch rows so any demoted SV with start_row == ~0u
+	// can be placed in an unused patch row without colliding with explicit rows.
+	uint32_t used_patch_row_mask = 0;
+	unsigned next_fallback_row = 0;
+	for (unsigned i = 0; i < patch_node->getNumOperands(); i++)
+	{
+		auto *patch = llvm::cast<llvm::MDNode>(patch_node->getOperand(i));
+		auto sv = static_cast<DXIL::Semantic>(get_constant_metadata(patch, 3));
+		if ((execution_model == spv::ExecutionModelTessellationControl ||
+		     execution_model == spv::ExecutionModelTessellationEvaluation) &&
+		    sv != DXIL::Semantic::TessFactor &&
+		    sv != DXIL::Semantic::InsideTessFactor)
+		{
+			sv = DXIL::Semantic::User;
+		}
+		if (sv != DXIL::Semantic::User)
+			continue;
+
+		auto r = get_constant_metadata(patch, 6);
+		auto sr = get_constant_metadata(patch, 8);
+		if (sr != ~0u)
+		{
+			for (unsigned k = 0; k < r && sr + k < 32; k++)
+				used_patch_row_mask |= 1u << (sr + k);
+			next_fallback_row = std::max<unsigned>(next_fallback_row, sr + r);
+		}
+	}
+
 	for (unsigned i = 0; i < patch_node->getNumOperands(); i++)
 	{
 		auto *patch = llvm::cast<llvm::MDNode>(patch_node->getOperand(i));
@@ -4642,6 +4998,13 @@ bool Converter::Impl::emit_patch_variables()
 		auto actual_element_type = normalize_component_type(static_cast<DXIL::ComponentType>(get_constant_metadata(patch, 2)));
 		auto effective_element_type = get_effective_input_output_type(actual_element_type);
 		auto system_value = static_cast<DXIL::Semantic>(get_constant_metadata(patch, 3));
+		if ((execution_model == spv::ExecutionModelTessellationControl ||
+		     execution_model == spv::ExecutionModelTessellationEvaluation) &&
+		    system_value != DXIL::Semantic::TessFactor &&
+		    system_value != DXIL::Semantic::InsideTessFactor)
+		{
+			system_value = DXIL::Semantic::User;
+		}
 
 		unsigned semantic_index = 0;
 		if (patch->getOperand(4))
@@ -4658,7 +5021,30 @@ bool Converter::Impl::emit_patch_variables()
 		else if (system_value == DXIL::Semantic::InsideTessFactor)
 			rows = 2;
 
-		if (broken_patch_variables && system_value == DXIL::Semantic::User)
+		if (system_value == DXIL::Semantic::User && start_row == ~0u)
+		{
+			unsigned alloc_row = ~0u;
+			for (unsigned cand = 0; cand + rows <= 30; cand++)
+			{
+				uint32_t mask = (rows >= 32) ? ~0u : (((1u << rows) - 1u) << cand);
+				if ((used_patch_row_mask & mask) == 0)
+				{
+					alloc_row = cand;
+					used_patch_row_mask |= mask;
+					break;
+				}
+			}
+			if (alloc_row == ~0u)
+			{
+				alloc_row = next_fallback_row;
+				next_fallback_row += rows;
+			}
+			start_row = alloc_row;
+			if (start_col == ~0u)
+				start_col = 0;
+		}
+
+		if (broken_patch_variables && system_value == DXIL::Semantic::User && start_row != ~0u)
 			num_broken_user_rows = std::max<unsigned>(num_broken_user_rows, start_row + rows);
 
 		auto &meta = patch_elements_meta[element_id];
@@ -4724,12 +5110,11 @@ bool Converter::Impl::emit_patch_variables()
 		}
 		else
 		{
-			// Patch constants are packed together with control point variables,
-			// so we need to apply an offset to make this work in SPIR-V.
-			// The offset is deduced from the control point I/O signature.
-			// TODO: If it's possible to omit trailing CP members in domain shader, we will need to pass this offset
-			// into the compiler.
-			VulkanStageIO vk_io = { start_row + patch_location_offset, start_col, true };
+			// In SPIR-V/Vulkan, tessellation DecorationPatch variables live in an
+			// independent per-patch location space separate from per-vertex control points.
+			// Only MeshEXT DecorationPerPrimitiveEXT outputs share the per-vertex space.
+			uint32_t patch_base = (execution_model == spv::ExecutionModelMeshEXT) ? patch_location_offset : 0;
+			VulkanStageIO vk_io = { start_row + patch_base, start_col, true };
 
 			if (resource_mapping_iface)
 			{
@@ -4809,26 +5194,17 @@ static unsigned get_geometry_shader_stream_index(const llvm::MDNode *node)
 	return 0;
 }
 
-static void build_geometry_stream_row_offsets(unsigned offsets[4], const llvm::MDNode *outputs_node)
+static bool system_value_is_rasterizer_feeding_only(DXIL::Semantic semantic)
 {
-	unsigned row_count_for_geometry_stream[4] = {};
-	for (unsigned i = 0; i < outputs_node->getNumOperands(); i++)
+	switch (semantic)
 	{
-		auto *output = llvm::cast<llvm::MDNode>(outputs_node->getOperand(i));
-		unsigned geometry_stream = get_geometry_shader_stream_index(output);
-		if (geometry_stream < 4)
-		{
-			auto start_row = get_constant_metadata(output, 8);
-			auto rows = get_constant_metadata(output, 6);
-			auto end_rows = rows + start_row;
-			if (end_rows > row_count_for_geometry_stream[geometry_stream])
-				row_count_for_geometry_stream[geometry_stream] = end_rows;
-		}
-	}
+	case DXIL::Semantic::ViewPortArrayIndex:
+	case DXIL::Semantic::RenderTargetArrayIndex:
+		return true;
 
-	for (unsigned row = 0; row < 4; row++)
-		for (unsigned i = 0; i < row; i++)
-			offsets[row] += row_count_for_geometry_stream[i];
+	default:
+		return false;
+	}
 }
 
 bool Converter::Impl::emit_stage_output_variables()
@@ -4853,16 +5229,10 @@ bool Converter::Impl::emit_stage_output_variables()
 	unsigned geometry_cull_count[4] = {};
 	unsigned geometry_clip_cull_elements[4] = {};
 	bool auto_patch_location = patch_location_offset == ~0u &&
-	                           (execution_model == spv::ExecutionModelTessellationControl ||
-	                            execution_model == spv::ExecutionModelMeshEXT);
-	if (auto_patch_location)
+	                           execution_model == spv::ExecutionModelMeshEXT;
+	if (auto_patch_location ||
+	    (patch_location_offset == ~0u && execution_model == spv::ExecutionModelTessellationControl))
 		patch_location_offset = 0;
-
-	// If we have multiple geometry streams, need to hallucinate locations.
-	// This is okay since we're not going to support multi-stream rasterization anyways.
-	unsigned start_row_for_geometry_stream[4] = {};
-	if (execution_model == spv::ExecutionModelGeometry)
-		build_geometry_stream_row_offsets(start_row_for_geometry_stream, outputs_node);
 
 	for (unsigned i = 0; i < outputs_node->getNumOperands(); i++)
 	{
@@ -4891,18 +5261,32 @@ bool Converter::Impl::emit_stage_output_variables()
 			continue;
 		}
 
-		if (auto_patch_location)
+		if (auto_patch_location && start_row != ~0u)
 			patch_location_offset = std::max(patch_location_offset, start_row + rows);
 
 		spv::Id type_id = get_type_id(effective_element_type, rows, cols);
+
+		// DXC seems to allow SV_IsFrontFace even though it gets ignored.
+		// https://github.com/microsoft/hlsl-specs/issues/309 suggests this is a historical wart.
+		bool is_nonsense_semantic =
+				execution_model == spv::ExecutionModelTessellationControl ||
+				(execution_model == spv::ExecutionModelGeometry && system_value == DXIL::Semantic::IsFrontFace) ||
+				(execution_model == spv::ExecutionModelTessellationEvaluation && system_value == DXIL::Semantic::ShadingRate);
+
+		// If we're not feeding the rasterizer, we have to demote it to a user variable since
+		// subsequent stage will not be able to read it with a Builtin decoration.
+	    // dxbc-spirv already does this transform by duplicating, so skip any hackery.
+		if (system_value_is_rasterizer_feeding_only(system_value) && !can_feed_rasterizer &&
+		    !module_is_dxbc_spirv(bitcode_parser.get_module()))
+		{
+		    is_nonsense_semantic = true;
+		}
 
 		if (options.quirks.ignore_primitive_shading_rate && system_value == DXIL::Semantic::ShadingRate)
 		{
 			masked_output = true;
 		}
-		else if (execution_model == spv::ExecutionModelTessellationControl ||
-		         (execution_model == spv::ExecutionModelTessellationEvaluation &&
-		          system_value == DXIL::Semantic::ShadingRate))
+		else if (is_nonsense_semantic)
 		{
 			// For HS <-> DS, ignore system values.
 			// Shading rate is also ignored in DS. RE4 hits this case. Just treat it as a normal user varying.
@@ -4959,7 +5343,7 @@ bool Converter::Impl::emit_stage_output_variables()
 					builder.addDecoration(meta.xfb_variable_id, spv::DecorationOffset, xfb.offset);
 					builder.addDecoration(meta.xfb_variable_id, spv::DecorationXfbStride, xfb.stride);
 					builder.addDecoration(meta.xfb_variable_id, spv::DecorationXfbBuffer, xfb.buffer_index);
-					builder.addDecoration(meta.xfb_variable_id, spv::DecorationLocation, start_row + start_row_for_geometry_stream[stream]);
+					builder.addDecoration(meta.xfb_variable_id, spv::DecorationLocation, start_row);
 					if (start_col)
 						builder.addDecoration(meta.xfb_variable_id, spv::DecorationComponent, start_col);
 					if (stream)
@@ -4967,6 +5351,40 @@ bool Converter::Impl::emit_stage_output_variables()
 						builder.addCapability(spv::CapabilityGeometryStreams);
 						builder.addDecoration(meta.xfb_variable_id, spv::DecorationStream, stream);
 					}
+				}
+			}
+			continue;
+		}
+		else if ((execution_model == spv::ExecutionModelVertex ||
+		          execution_model == spv::ExecutionModelTessellationEvaluation) &&
+		         (system_value == DXIL::Semantic::ClipDistance || system_value == DXIL::Semantic::CullDistance))
+		{
+			// Keep the raster builtin array unchanged. Stream output uses a
+			// separate semantic variable so independently assigned Xfb offsets
+			// do not depend on the flattened clip/cull array layout.
+			bool clip = system_value == DXIL::Semantic::ClipDistance;
+			auto &count = clip ? clip_distance_count : cull_distance_count;
+			auto &meta = output_clip_cull_meta[element_id];
+			meta = { count, cols, clip ? spv::BuiltInClipDistance : spv::BuiltInCullDistance };
+			count += rows * cols;
+			output_elements_meta[element_id] = { 0, actual_element_type, 0, system_value };
+			if (resource_mapping_iface)
+			{
+				VulkanStreamOutput xfb = {};
+				if (!resource_mapping_iface->remap_stream_output({ semantic_name.c_str(), semantic_index, 0 }, xfb))
+					return false;
+				if (xfb.enable)
+				{
+					meta.xfb_variable_id = create_variable(spv::StorageClassOutput, type_id, semantic_name.c_str());
+					meta.xfb_rows = rows;
+					builder.addCapability(spv::CapabilityTransformFeedback);
+					builder.addExecutionMode(spirv_module.get_entry_function(), spv::ExecutionModeXfb);
+					builder.addDecoration(meta.xfb_variable_id, spv::DecorationOffset, xfb.offset);
+					builder.addDecoration(meta.xfb_variable_id, spv::DecorationXfbStride, xfb.stride);
+					builder.addDecoration(meta.xfb_variable_id, spv::DecorationXfbBuffer, xfb.buffer_index);
+					builder.addDecoration(meta.xfb_variable_id, spv::DecorationLocation, start_row);
+					if (start_col)
+						builder.addDecoration(meta.xfb_variable_id, spv::DecorationComponent, start_col);
 				}
 			}
 			continue;
@@ -5074,6 +5492,27 @@ bool Converter::Impl::emit_stage_output_variables()
 		else if (system_value != DXIL::Semantic::User)
 		{
 			emit_builtin_decoration(variable_id, system_value, spv::StorageClassOutput);
+			if (options.mirror_position_output_location &&
+			    system_value == DXIL::Semantic::Position &&
+			    !masked_output &&
+			    execution_model != spv::ExecutionModelFragment &&
+			    execution_model != spv::ExecutionModelMeshEXT)
+			{
+				auto mirror_name = variable_name;
+				mirror_name += "_LocationMirror";
+				spv::Id mirror_id = create_variable(spv::StorageClassOutput, type_id, mirror_name.c_str());
+				if (effective_element_type != actual_element_type && component_type_is_16bit(actual_element_type))
+					builder.addDecoration(mirror_id, spv::DecorationRelaxedPrecision);
+				if (geometry_stream != 0)
+				{
+					builder.addCapability(spv::CapabilityGeometryStreams);
+					builder.addDecoration(mirror_id, spv::DecorationStream, geometry_stream);
+				}
+				builder.addDecoration(mirror_id, spv::DecorationLocation, start_row);
+				if (start_col != 0)
+					builder.addDecoration(mirror_id, spv::DecorationComponent, start_col);
+				output_elements_meta[element_id].mirror_id = mirror_id;
+			}
 		}
 		else
 		{
@@ -5086,9 +5525,6 @@ bool Converter::Impl::emit_stage_output_variables()
 			}
 
 			VulkanStageIO vk_output = { start_row, start_col };
-
-			if (execution_model == spv::ExecutionModelGeometry && geometry_stream < 4)
-				vk_output.location += start_row_for_geometry_stream[geometry_stream];
 
 			if (resource_mapping_iface)
 			{
@@ -5168,6 +5604,7 @@ void Converter::Impl::emit_builtin_interpolation_decorations(spv::Id variable_id
 		break;
 
 	case DXIL::Semantic::Position:
+		execution_mode_meta.frag_coord_interpolation = mode;
 		// DXIL emits NoPerspective here, but seems weird to emit that since it's kinda implied.
 		// Normalize the interpolate mode first, then emit.
 		if (mode == DXIL::InterpolationMode::LinearNoperspective)
@@ -5548,9 +5985,64 @@ bool Converter::Impl::emit_hit_attribute()
 	return true;
 }
 
-bool Converter::Impl::emit_global_variables()
+spv::Id Converter::Impl::build_equivalent_u32_raw_type(const llvm::Type *type)
 {
-	auto &module = bitcode_parser.get_module();
+	auto &b = builder();
+	spv::Id type_id = b.makeUintType(32);
+
+	spv::Id array_size_id = 0;
+	unsigned vecsize = 0;
+
+	if (type->getTypeID() == llvm::Type::TypeID::ArrayTyID)
+	{
+		array_size_id = b.makeUintConstant(type->getArrayNumElements());
+		type = type->getArrayElementType();
+	}
+
+	if (type->getTypeID() == llvm::Type::TypeID::VectorTyID)
+		vecsize = type->getVectorNumElements();
+
+	if (vecsize)
+		type_id = b.makeVectorType(type_id, vecsize);
+	if (array_size_id)
+		type_id = b.makeArrayType(type_id, array_size_id, 0);
+
+	return type_id;
+}
+
+static void collect_referenced_globals_from_value(const llvm::Value *val,
+                                                  UnorderedSet<const llvm::Value *> &visited_vals,
+                                                  UnorderedSet<const llvm::GlobalVariable *> &globals)
+{
+	if (!val)
+		return;
+
+	if (const auto *gv = llvm::dyn_cast<llvm::GlobalVariable>(val))
+	{
+		if (globals.insert(gv).second && gv->hasInitializer())
+			collect_referenced_globals_from_value(gv->getInitializer(), visited_vals, globals);
+		return;
+	}
+
+	if (const auto *cexpr = llvm::dyn_cast<llvm::ConstantExpr>(val))
+	{
+		if (!visited_vals.insert(val).second)
+			return;
+		for (unsigned i = 0, n = cexpr->getNumOperands(); i < n; i++)
+			collect_referenced_globals_from_value(cexpr->getOperand(i), visited_vals, globals);
+	}
+	else if (const auto *cagg = llvm::dyn_cast<llvm::ConstantAggregate>(val))
+	{
+		if (!visited_vals.insert(val).second)
+			return;
+		for (unsigned i = 0, n = cagg->getNumOperands(); i < n; i++)
+			collect_referenced_globals_from_value(cagg->getOperand(i), visited_vals, globals);
+	}
+}
+
+bool Converter::Impl::emit_global_variables(const Vector<llvm::Function *> &callees)
+{
+	auto &primary_module = bitcode_parser.get_module();
 
 	if (execution_model_has_incoming_payload(execution_model))
 		if (!emit_incoming_payload())
@@ -5560,116 +6052,149 @@ bool Converter::Impl::emit_global_variables()
 		if (!emit_hit_attribute())
 			return false;
 
-	for (auto itr = module.global_begin(); itr != module.global_end(); ++itr)
+	UnorderedSet<const llvm::GlobalVariable *> referenced_external_globals;
+	UnorderedSet<const llvm::Value *> visited_vals;
+	for (auto *callee : callees)
 	{
-		llvm::GlobalVariable &global = *itr;
-
-		auto address_space = static_cast<DXIL::AddressSpace>(global.getType()->getAddressSpace());
-
-		// Workarounds for DXR. RT resources tend to be declared with external linkage + structs.
-		// Groupshared is also declared with external linkage, even if that is bogus.
-		// Make sure we declare global internal struct LUTs at the very least ...
-		if (global.getLinkage() == llvm::GlobalVariable::ExternalLinkage &&
-		    address_space != DXIL::AddressSpace::GroupShared)
-		{
-			continue;
-		}
-
-		// Ignore @llvm.global_ctors(). Only observed once with dummy ctor.
-		// It probably is not intended to work.
-		if (global.getLinkage() == llvm::GlobalVariable::AppendingLinkage)
+		if (get_function_module(callee) == &primary_module)
 			continue;
 
-		spv::Id pointee_type_id = 0;
-		spv::Id scalar_type_id = 0;
-		bool padded_composite = false;
-		bool complex_composite = false;
-
-		if (address_space == DXIL::AddressSpace::Thread &&
-		    options.extended_robustness.constant_lut &&
-		    global.hasInitializer() &&
-		    global.isConstant())
+		for (auto &bb : *callee)
 		{
-			if (auto *array_type = llvm::dyn_cast<llvm::ArrayType>(global.getType()->getPointerElementType()))
+			for (auto &inst : bb)
 			{
-				scalar_type_id = get_type_id(array_type->getArrayElementType());
-				pointee_type_id = builder().makeArrayType(
-					scalar_type_id, builder().makeUintConstant(array_type->getArrayNumElements() + 1), false);
-				padded_composite = true;
+				if (const auto *phi = llvm::dyn_cast<llvm::PHINode>(&inst))
+				{
+					for (unsigned i = 0, n = phi->getNumIncomingValues(); i < n; i++)
+						collect_referenced_globals_from_value(phi->getIncomingValue(i), visited_vals,
+						                                      referenced_external_globals);
+				}
+				for (unsigned i = 0, n = inst.getNumOperands(); i < n; i++)
+					collect_referenced_globals_from_value(inst.getOperand(i), visited_vals,
+					                                      referenced_external_globals);
 			}
 		}
-		else if (address_space == DXIL::AddressSpace::GroupShared &&
-		         shader_analysis.require_wmma)
+	}
+
+	for (size_t table_idx = 0; table_idx < resource_tables.size(); table_idx++)
+	{
+		const auto &module = *resource_tables[table_idx].module;
+		bool external_module = table_idx != 0;
+
+		for (auto itr = module.global_begin(); itr != module.global_end(); ++itr)
 		{
-			// Workaround for bugged WMMA shaders.
-			// The shaders rely on AMD aligning LDS size to 512 bytes.
-			// This avoids overflow spilling into LDSTranspose area by mistake, which breaks some shaders.
-			if (auto *array_type = llvm::dyn_cast<llvm::ArrayType>(global.getType()->getPointerElementType()))
+			llvm::GlobalVariable &global = *itr;
+
+			if (external_module && referenced_external_globals.count(&global) == 0)
+				continue;
+
+			auto address_space = static_cast<DXIL::AddressSpace>(global.getType()->getAddressSpace());
+
+			// Workarounds for DXR. RT resources tend to be declared with external linkage + structs.
+			// Groupshared is also declared with external linkage, even if that is bogus.
+			// Make sure we declare global internal struct LUTs at the very least ...
+			if (global.getLinkage() == llvm::GlobalVariable::ExternalLinkage &&
+			    address_space != DXIL::AddressSpace::GroupShared)
 			{
-				scalar_type_id = get_type_id(array_type->getArrayElementType());
-				uint32_t elem_count = array_type->getArrayNumElements();
-				uint32_t alignment = (512 * 8) / array_type->getArrayElementType()->getIntegerBitWidth();
-				elem_count = (elem_count + alignment - 1) & ~(alignment - 1);
-				pointee_type_id = builder().makeArrayType(
-					scalar_type_id, builder().makeUintConstant(elem_count), false);
+				continue;
 			}
-		}
-		else if (shader_analysis.require_wmma)
-		{
-			if (ags_alloca_or_global_filter(*this, &global, pointee_type_id))
-				complex_composite = true;
-		}
 
-		if (!pointee_type_id)
-			pointee_type_id = get_type_id(global.getType()->getPointerElementType());
+			// Ignore @llvm.global_ctors(). Only observed once with dummy ctor.
+			// It probably is not intended to work.
+			if (global.getLinkage() == llvm::GlobalVariable::AppendingLinkage)
+				continue;
 
-		// Happens for some global variables in DXR for some reason, benign.
-		if (pointee_type_id == 0)
-			continue;
+			spv::Id pointee_type_id = 0;
+			spv::Id scalar_type_id = 0;
+			bool padded_composite = false;
+			bool complex_composite = false;
 
-		spv::Id initializer_id = 0;
+			if (address_space == DXIL::AddressSpace::Thread &&
+			    options.extended_robustness.constant_lut &&
+			    global.hasInitializer() &&
+			    global.isConstant())
+			{
+				if (auto *array_type = llvm::dyn_cast<llvm::ArrayType>(global.getType()->getPointerElementType()))
+				{
+					scalar_type_id = get_type_id(array_type->getArrayElementType());
+					pointee_type_id = builder().makeArrayType(
+						scalar_type_id, builder().makeUintConstant(array_type->getArrayNumElements() + 1), false);
+					padded_composite = true;
+				}
+			}
+			else if (address_space == DXIL::AddressSpace::GroupShared &&
+			         shader_analysis.require_wmma)
+			{
+				// Workaround for bugged WMMA shaders.
+				// The shaders rely on AMD aligning LDS size to 512 bytes.
+				// This avoids overflow spilling into LDSTranspose area by mistake, which breaks some shaders.
+				if (auto *array_type = llvm::dyn_cast<llvm::ArrayType>(global.getType()->getPointerElementType()))
+				{
+					scalar_type_id = get_type_id(array_type->getArrayElementType());
+					uint32_t elem_count = array_type->getArrayNumElements();
+					uint32_t alignment = (512 * 8) / array_type->getArrayElementType()->getIntegerBitWidth();
+					elem_count = (elem_count + alignment - 1) & ~(alignment - 1);
+					pointee_type_id = builder().makeArrayType(
+						scalar_type_id, builder().makeUintConstant(elem_count), false);
+				}
+			}
+			else if (shader_analysis.require_wmma)
+			{
+				if (ags_alloca_or_global_filter(*this, &global, pointee_type_id))
+					complex_composite = true;
+			}
 
-		llvm::Constant *initializer = nullptr;
-		if (global.hasInitializer())
-			initializer = global.getInitializer();
-		if (initializer && llvm::isa<llvm::UndefValue>(initializer))
-			initializer = nullptr;
+			if (!pointee_type_id && group_shared_raw_u32.count(&global))
+			{
+				pointee_type_id = build_equivalent_u32_raw_type(global.getType()->getPointerElementType());
+				llvm_value_actual_type[&global] = pointee_type_id;
+			}
 
-		if (address_space == DXIL::AddressSpace::GroupShared)
-		{
+			if (!pointee_type_id)
+				pointee_type_id = get_type_id(global.getType()->getPointerElementType());
+
+			// Happens for some global variables in DXR for some reason, benign.
+			if (pointee_type_id == 0)
+				continue;
+
+			spv::Id initializer_id = 0;
+
+			llvm::Constant *initializer = nullptr;
+			if (global.hasInitializer())
+				initializer = global.getInitializer();
+			if (initializer && llvm::isa<llvm::UndefValue>(initializer))
+				initializer = nullptr;
+
+			// This isn't allowed in DXIL, but was left in as a legacy quirk.
+			if (address_space == DXIL::AddressSpace::GroupShared)
+				initializer = nullptr;
+
 			if (initializer)
 			{
-				// FIXME: Is this even legal DXIL?
-				LOGW("Global variable address space cannot have initializer! Ignoring ...\n");
-				initializer = nullptr;
-			}
-		}
-
-		if (initializer)
-		{
-			if (complex_composite)
-			{
-				if (!llvm::isa<llvm::ConstantAggregateZero>(initializer))
+				if (complex_composite)
 				{
-					LOGE("WMMA initializer must be all zero.\n");
-					return false;
+					if (!llvm::isa<llvm::ConstantAggregateZero>(initializer))
+					{
+						LOGE("WMMA initializer must be all zero.\n");
+						return false;
+					}
+					initializer_id = builder().makeNullConstant(pointee_type_id);
 				}
-				initializer_id = builder().makeNullConstant(pointee_type_id);
+				else if (padded_composite)
+					initializer_id = get_padded_constant_array(pointee_type_id, initializer);
+				else
+					initializer_id = get_id_for_constant(initializer, 0);
 			}
-			else if (padded_composite)
-				initializer_id = get_padded_constant_array(pointee_type_id, initializer);
-			else
-				initializer_id = get_id_for_constant(initializer, 0);
+
+			spv::StorageClass storage_class = address_space == DXIL::AddressSpace::GroupShared
+			                                  ? spv::StorageClassWorkgroup : spv::StorageClassPrivate;
+			spv::Id var_id = create_variable_with_initializer(
+				get_effective_storage_class_fixed(&global, storage_class),
+				pointee_type_id, initializer_id);
+
+			decorate_relaxed_precision(global.getType()->getPointerElementType(), var_id, false);
+			rewrite_value(&global, var_id);
 		}
-
-		spv::StorageClass storage_class = address_space == DXIL::AddressSpace::GroupShared
-		                                  ? spv::StorageClassWorkgroup : spv::StorageClassPrivate;
-		spv::Id var_id = create_variable_with_initializer(
-			get_effective_storage_class(&global, storage_class),
-			pointee_type_id, initializer_id);
-
-		decorate_relaxed_precision(global.getType()->getPointerElementType(), var_id, false);
-		rewrite_value(&global, var_id);
 	}
 
 	return true;
@@ -5705,6 +6230,52 @@ static void adjust_system_value(DXIL::Semantic &semantic, DXIL::InterpolationMod
 bool Converter::Impl::emit_stage_input_variables()
 {
 	auto *node = entry_point_meta;
+	auto &builder = spirv_module.get_builder();
+	bool is_gs_input_patch = execution_model == spv::ExecutionModelGeometry &&
+	                         execution_mode_meta.gs_input_patch_control_points != 0;
+
+	if (is_gs_input_patch)
+	{
+		spv::Id u32_type = builder.makeUintType(32);
+		spv::Id u32_arr2_type = builder.makeArrayType(u32_type, builder.makeUintConstant(2, false), 0);
+		gs_patch_ring.slot_var_id = create_variable(spv::StorageClassInput, u32_arr2_type, "gs_patch_slot");
+		builder.addDecoration(gs_patch_ring.slot_var_id, spv::DecorationLocation, 0);
+
+		gs_patch_ring.va_lo_spec_id = builder.makeUintConstant(0, true);
+		builder.addDecoration(gs_patch_ring.va_lo_spec_id, spv::DecorationSpecId,
+		                      int(options.gs_patch_ring.va_lo_spec_id));
+		builder.addName(gs_patch_ring.va_lo_spec_id, "GSPatchRingVALo");
+
+		gs_patch_ring.va_hi_spec_id = builder.makeUintConstant(0, true);
+		builder.addDecoration(gs_patch_ring.va_hi_spec_id, spv::DecorationSpecId,
+		                      int(options.gs_patch_ring.va_hi_spec_id));
+		builder.addName(gs_patch_ring.va_hi_spec_id, "GSPatchRingVAHi");
+
+		gs_patch_ring.stride_dwords_spec_id = builder.makeUintConstant(4, true);
+		builder.addDecoration(gs_patch_ring.stride_dwords_spec_id, spv::DecorationSpecId,
+		                      int(options.gs_patch_ring.stride_dwords_spec_id));
+		builder.addName(gs_patch_ring.stride_dwords_spec_id, "GSPatchRingStrideDwords");
+
+		spv::Id uvec2_type = builder.makeVectorType(u32_type, 2);
+		gs_patch_ring.va_uvec2_spec_id = builder.makeCompositeConstant(
+		    uvec2_type, { gs_patch_ring.va_lo_spec_id, gs_patch_ring.va_hi_spec_id }, true);
+
+		spv::Id u32_rta_type = builder.makeRuntimeArray(u32_type);
+		builder.addDecoration(u32_rta_type, spv::DecorationArrayStride, 4);
+
+		spv::Id ring_block_type = builder.makeStructType({ u32_rta_type }, "GSPatchRingData");
+		builder.addDecoration(ring_block_type, spv::DecorationBlock);
+		builder.addMemberDecoration(ring_block_type, 0, spv::DecorationOffset, 0);
+		if (execution_mode_meta.memory_model == spv::MemoryModelGLSL450)
+			builder.addMemberDecoration(ring_block_type, 0, spv::DecorationCoherent);
+		builder.addMemberDecoration(ring_block_type, 0, spv::DecorationNonWritable);
+
+		gs_patch_ring.ring_ptr_type_id =
+		    builder.makePointer(spv::StorageClassPhysicalStorageBuffer, ring_block_type);
+		gs_patch_ring.u32_ptr_type_id =
+		    builder.makePointer(spv::StorageClassPhysicalStorageBuffer, u32_type);
+	}
+
 	if (!node->getOperand(2))
 		return true;
 
@@ -5728,13 +6299,10 @@ bool Converter::Impl::emit_stage_input_variables()
 
 	auto *inputs_node = llvm::dyn_cast<llvm::MDNode>(inputs);
 
-	auto &builder = spirv_module.get_builder();
-
 	unsigned clip_distance_count = 0;
 	unsigned cull_distance_count = 0;
-	bool auto_patch_location = patch_location_offset == ~0u &&
-	                           execution_model == spv::ExecutionModelTessellationEvaluation;
-	if (auto_patch_location)
+	if (patch_location_offset == ~0u &&
+	    execution_model == spv::ExecutionModelTessellationEvaluation)
 		patch_location_offset = 0;
 
 	for (unsigned i = 0; i < inputs_node->getNumOperands(); i++)
@@ -5760,8 +6328,28 @@ bool Converter::Impl::emit_stage_input_variables()
 		auto start_row = get_constant_metadata(input, 8);
 		auto start_col = get_constant_metadata(input, 9);
 
-		if (auto_patch_location)
-			patch_location_offset = std::max(patch_location_offset, start_row + rows);
+		if (is_gs_input_patch &&
+		    system_value != DXIL::Semantic::PrimitiveID &&
+		    system_value != DXIL::Semantic::ShadingRate &&
+		    system_value != DXIL::Semantic::DomainLocation)
+		{
+			unsigned cc_offset = 0;
+			if (system_value == DXIL::Semantic::ClipDistance)
+			{
+				cc_offset = 4 + clip_distance_count;
+				clip_distance_count += rows * cols;
+			}
+			else if (system_value == DXIL::Semantic::CullDistance)
+			{
+				cc_offset = 12 + cull_distance_count;
+				cull_distance_count += rows * cols;
+			}
+			gs_patch_ring.input_meta[element_id] = {
+				start_row, start_col, rows, cols, cc_offset, actual_element_type, system_value
+			};
+			input_elements_meta[element_id] = { 0, actual_element_type, 0, system_value };
+			continue;
+		}
 
 		// For HS <-> DS, ignore system values.
 		// Allow certain system values that are synthesized however.
@@ -5770,6 +6358,9 @@ bool Converter::Impl::emit_stage_input_variables()
 		if (options.multiview.enable && stage_arrayed_inputs &&
 		    (system_value == DXIL::Semantic::RenderTargetArrayIndex ||
 		     system_value == DXIL::Semantic::ViewPortArrayIndex))
+			system_value = DXIL::Semantic::User;
+
+		if (system_value_is_rasterizer_feeding_only(system_value) && execution_model != spv::ExecutionModelFragment)
 			system_value = DXIL::Semantic::User;
 
 		bool masked_input = false;
@@ -5903,7 +6494,7 @@ bool Converter::Impl::emit_stage_input_variables()
 		}
 	}
 
-	if (clip_distance_count)
+	if (clip_distance_count && !is_gs_input_patch)
 	{
 		spv::Id type_id = get_type_id(DXIL::ComponentType::F32, clip_distance_count, 1, true);
 		if (stage_arrayed_inputs)
@@ -5917,7 +6508,7 @@ bool Converter::Impl::emit_stage_input_variables()
 		spirv_module.register_builtin_shader_input(variable_id, spv::BuiltInClipDistance);
 	}
 
-	if (cull_distance_count)
+	if (cull_distance_count && !is_gs_input_patch)
 	{
 		spv::Id type_id = get_type_id(DXIL::ComponentType::F32, cull_distance_count, 1, true);
 		if (stage_arrayed_inputs)
@@ -6286,7 +6877,8 @@ spv::Id Converter::Impl::fixup_store_type_atomic(DXIL::ComponentType component_t
 	return value;
 }
 
-spv::Id Converter::Impl::fixup_store_type_typed(DXIL::ComponentType component_type, unsigned components, spv::Id value)
+spv::Id Converter::Impl::fixup_store_type_typed(DXIL::ComponentType component_type, unsigned components,
+                                                spv::Id value, const llvm::Type *element_type)
 {
 	if (component_type == DXIL::ComponentType::U64)
 	{
@@ -6322,6 +6914,10 @@ spv::Id Converter::Impl::fixup_store_type_typed(DXIL::ComponentType component_ty
 			input_component_type = convert_16bit_component_to_32bit(input_component_type);
 		input_component_type = convert_component_to_unsigned(input_component_type);
 
+		// To deal with load-store on float atomic images which we have cast to U32.
+		if (element_type->getTypeID() == llvm::Type::TypeID::FloatTyID)
+			input_component_type = DXIL::ComponentType::F32;
+
 		if (output_component_type != input_component_type)
 			value = build_value_cast(value, input_component_type, output_component_type, components);
 	}
@@ -6337,6 +6933,8 @@ bool Converter::Impl::emit_phi_instruction(CFGNode *block, const llvm::PHINode &
 	if (ags_filter_phi(*this, instruction, override_type))
 		return true;
 
+	if (emit_hitobject_nv_phi(*this, &instruction))
+		return true;
 	if (count == 1)
 	{
 		// Degenerate PHI. Seems to happen in some bizarre cases with lcssa passes?
@@ -7340,6 +7938,13 @@ bool Converter::Impl::emit_execution_modes_geometry()
 			break;
 
 		default:
+			if (unsigned patch_cp = DXIL::input_primitive_patch_control_points(input_primitive))
+			{
+				execution_mode_meta.gs_input_patch_control_points = patch_cp;
+				builder.addExecutionMode(func, spv::ExecutionModeInputLines);
+				execution_mode_meta.stage_input_num_vertex = 2;
+				break;
+			}
 			LOGE("Unexpected input primitive (%u).\n", unsigned(input_primitive));
 			return false;
 		}
@@ -7415,7 +8020,7 @@ bool Converter::Impl::ray_query_opacity_micromap_enabled()
 	if (!options.opacity_micromap_supported)
 		return false;
 
-	auto &module = bitcode_parser.get_module();
+	auto &module = get_current_module();
 	uint32_t sm_major = 0, sm_minor = 0;
 	get_shader_model(module, nullptr, &sm_major, &sm_minor);
 
@@ -7504,6 +8109,27 @@ bool Converter::Impl::emit_execution_modes_thread_wave_properties(const llvm::MD
 			execution_mode_meta.wave_size_max = 0;
 			execution_mode_meta.wave_size_preferred = 0;
 		}
+	}
+
+	if (auto *group_shared_limit_node = get_shader_property_tag(entry_point_meta, DXIL::ShaderPropertyTag::GroupSharedLimit))
+	{
+		auto *const_meta = llvm::dyn_cast<llvm::ConstantAsMetadata>(*group_shared_limit_node);
+		auto *const_int = const_meta ? llvm::dyn_cast<llvm::ConstantInt>(const_meta->getValue()) : nullptr;
+		if (!const_int)
+		{
+			LOGE("Invalid GroupSharedLimit metadata: expected integer constant.\n");
+			return false;
+		}
+
+		uint64_t limit_bytes = const_int->getUniqueInteger().getZExtValue();
+		if (limit_bytes > UINT32_MAX || (limit_bytes & 3u) != 0)
+		{
+			LOGE("Invalid GroupSharedLimit value %llu: must fit in uint32 and be 4-byte aligned.\n",
+			     static_cast<unsigned long long>(limit_bytes));
+			return false;
+		}
+
+		execution_mode_meta.group_shared_limit_bytes = uint32_t(limit_bytes);
 	}
 
 	unsigned threads[3];
@@ -7827,6 +8453,18 @@ bool Converter::Impl::analyze_execution_modes_meta()
 	auto flags = get_shader_flags(meta);
 	execution_mode_meta.native_16bit_operations = (flags & DXIL::ShaderFlagNativeLowPrecision) != 0;
 	execution_mode_meta.all_resources_bound = (flags & DXIL::ShaderFlagAllResourcesBound) != 0;
+
+	if (execution_model == spv::ExecutionModelGeometry)
+	{
+		if (auto *gs_state_node = get_shader_property_tag(entry_point_meta, DXIL::ShaderPropertyTag::GSState))
+		{
+			auto *arguments = llvm::cast<llvm::MDNode>(*gs_state_node);
+			auto input_primitive = static_cast<DXIL::InputPrimitive>(get_constant_metadata(arguments, 0));
+			execution_mode_meta.gs_input_patch_control_points =
+			    DXIL::input_primitive_patch_control_points(input_primitive);
+		}
+	}
+
 	return true;
 }
 
@@ -7909,16 +8547,16 @@ void Converter::Impl::emit_execution_modes_post_code_generation()
 			b.addExecutionMode(spirv_module.get_entry_function(), spv::ExecutionModeSignedZeroInfNanPreserve, 64);
 	}
 
-	// Opt into quad derivatives and maximal reconvergence for fragment shaders using
-	// QuadAll/QuadAny intrinsics to get meaningful behaviour for quad-uniform control
-	// flow, other quad ops are ignored for now.
+	// Opt into full quads for fragment shaders using [WaveOpsIncludeHelperLanes] or
+	// QuadAll/QuadAny intrinsics (and quad derivatives for the latter).
 	if (options.supports_quad_control && execution_model == spv::ExecutionModelFragment &&
-	    execution_mode_meta.needs_quad_derivatives)
+	    (execution_mode_meta.needs_quad_derivatives || execution_mode_meta.waveops_include_helper_lanes))
 	{
 		b.addExtension("SPV_KHR_quad_control");
 		b.addCapability(spv::CapabilityQuadControlKHR);
 		b.addExecutionMode(spirv_module.get_entry_function(), spv::ExecutionModeRequireFullQuadsKHR);
-		b.addExecutionMode(spirv_module.get_entry_function(), spv::ExecutionModeQuadDerivativesKHR);
+		if (execution_mode_meta.needs_quad_derivatives)
+			b.addExecutionMode(spirv_module.get_entry_function(), spv::ExecutionModeQuadDerivativesKHR);
 	}
 
 	if (options.supports_maximal_reconvergence &&
@@ -8019,40 +8657,6 @@ bool Converter::Impl::emit_execution_modes()
 }
 
 ConvertedFunction::Function
-Converter::Impl::build_rov_main(const Vector<llvm::BasicBlock *> &visit_order,
-                                CFGNodePool &pool,
-                                Vector<ConvertedFunction::Function> &leaves)
-{
-	auto *code_main = convert_function(visit_order, true);
-
-	// Need to figure out if our ROV use is trivial. If not, we will wrap the entire function in ROV pairs.
-	CFGStructurizer cfg{code_main, pool, spirv_module};
-	bool trivial_rewrite = cfg.rewrite_rov_lock_region();
-
-	if (trivial_rewrite)
-		return { code_main, spirv_module.get_entry_function() };
-
-	// If we need to fallback we need a wrapper function. Replace the entry point.
-
-	spv::Block *code_entry;
-	auto *code_func =
-	    builder().makeFunctionEntry(spv::NoPrecision, builder().makeVoidType(), "code_main", {}, {}, &code_entry);
-
-	code_func->moveLocalDeclarationsFrom(spirv_module.get_entry_function());
-
-	auto *entry = pool.create_node();
-	entry->ir.operations.push_back(allocate(spv::OpBeginInvocationInterlockEXT));
-	auto *call_op = allocate(spv::OpFunctionCall, builder().makeVoidType());
-	call_op->add_id(code_func->getId());
-	entry->ir.operations.push_back(call_op);
-	entry->ir.operations.push_back(allocate(spv::OpEndInvocationInterlockEXT));
-	entry->ir.terminator.type = Terminator::Type::Return;
-	leaves.push_back({ code_main, code_func });
-	return { entry, spirv_module.get_entry_function() };
-}
-
-
-ConvertedFunction::Function
 Converter::Impl::build_node_main(const Vector<llvm::BasicBlock *> &visit_order,
                                  CFGNodePool &pool,
                                  Vector<ConvertedFunction::Function> &leaves)
@@ -8065,7 +8669,12 @@ Converter::Impl::build_node_main(const Vector<llvm::BasicBlock *> &visit_order,
 	// Set build point so alloca() functions can create variables correctly.
 	builder().setBuildPoint(node_entry);
 	auto *node_main = convert_function(visit_order, true);
-	leaves.push_back({ node_main, node_func });
+	llvm::Function *ep_func = get_entry_point_function(entry_point_meta);
+	bool node_is_structured = false;
+#ifdef HAVE_LLVMBC
+	node_is_structured = ep_func && ep_func->get_structured_control_flow();
+#endif
+	leaves.push_back({ node_main, node_func, node_is_structured });
 
 	auto *entry = pool.create_node();
 	current_block = &entry->ir.operations;
@@ -8074,7 +8683,7 @@ Converter::Impl::build_node_main(const Vector<llvm::BasicBlock *> &visit_order,
 	if (!emit_workgraph_dispatcher(*this, pool, entry, node_func->getId()))
 		return {};
 
-	return { entry, spirv_module.get_entry_function() };
+	return { entry, spirv_module.get_entry_function(), false, false };
 }
 
 void Converter::Impl::emit_patch_output_lowering(CFGNode *bb)
@@ -8099,17 +8708,16 @@ void Converter::Impl::emit_patch_output_lowering(CFGNode *bb)
 		auto *patch = llvm::cast<llvm::MDNode>(patch_node->getOperand(i));
 		auto element_id = get_constant_metadata(patch, 0);
 		auto actual_element_type = normalize_component_type(static_cast<DXIL::ComponentType>(get_constant_metadata(patch, 2)));
-		auto system_value = static_cast<DXIL::Semantic>(get_constant_metadata(patch, 3));
+		auto &meta = patch_elements_meta[element_id];
 
-		if (system_value != DXIL::Semantic::User)
+		if (!meta.lowering)
 			continue;
 
 		auto rows = get_constant_metadata(patch, 6);
 		auto cols = get_constant_metadata(patch, 7);
-		auto start_row = get_constant_metadata(patch, 8);
-		auto start_col = get_constant_metadata(patch, 9);
+		auto start_row = meta.start_row;
+		auto start_col = meta.start_col;
 
-		auto &meta = patch_elements_meta[element_id];
 		assert(meta.id);
 
 		for (unsigned row = 0; row < rows; row++)
@@ -8250,6 +8858,19 @@ CFGNode *Converter::Impl::build_hull_passthrough_function(CFGNodePool &pool)
 		store_op->add_id(output_chain->id);
 		store_op->add_id(load_op->id);
 		entry->ir.operations.push_back(store_op);
+
+		if (output_elements_meta[element_id].mirror_id)
+		{
+			auto *mirror_chain = allocate(spv::OpAccessChain, builder.makePointer(spv::StorageClassOutput, type_id));
+			mirror_chain->add_id(output_elements_meta[element_id].mirror_id);
+			mirror_chain->add_id(load_cipd_op->id);
+			entry->ir.operations.push_back(mirror_chain);
+
+			auto *mirror_store = allocate(spv::OpStore);
+			mirror_store->add_id(mirror_chain->id);
+			mirror_store->add_id(load_op->id);
+			entry->ir.operations.push_back(mirror_store);
+		}
 	}
 
 	entry->ir.terminator.type = Terminator::Type::Return;
@@ -8284,9 +8905,17 @@ Converter::Impl::build_hull_main(const Vector<llvm::BasicBlock *> &visit_order,
 	auto *patch_main = convert_function(patch_visit_order, false);
 	builder().setBuildPoint(spirv_module.get_entry_function()->getEntryBlock());
 
+	llvm::Function *ep_func = get_entry_point_function(entry_point_meta);
+	bool hull_is_structured = false;
+	bool patch_is_structured = false;
+#ifdef HAVE_LLVMBC
+	hull_is_structured = ep_func && ep_func->get_structured_control_flow();
+	patch_is_structured = execution_mode_meta.patch_constant_function &&
+	                      execution_mode_meta.patch_constant_function->get_structured_control_flow();
+#endif
 	if (hull_main)
-		leaves.push_back({ hull_main, hull_func });
-	leaves.push_back({ patch_main, patch_func });
+		leaves.push_back({ hull_main, hull_func, hull_is_structured, { true } });
+	leaves.push_back({ patch_main, patch_func, patch_is_structured, { true } });
 
 	auto *entry = pool.create_node();
 
@@ -8344,6 +8973,13 @@ Converter::Impl::build_hull_main(const Vector<llvm::BasicBlock *> &visit_order,
 		patch_block->ir.terminator.type = Terminator::Type::Branch;
 		patch_block->ir.terminator.direct_block = merge_block;
 
+		if (subroutine_call_depth_var_id)
+		{
+			auto *reset_op = allocate(spv::OpStore);
+			reset_op->add_ids({ subroutine_call_depth_var_id, builder().makeUintConstant(0) });
+			patch_block->ir.operations.push_back(reset_op);
+		}
+
 		call_op = allocate(spv::OpFunctionCall, builder().makeVoidType());
 		call_op->add_id(patch_func->getId());
 		patch_block->ir.operations.push_back(call_op);
@@ -8354,6 +8990,13 @@ Converter::Impl::build_hull_main(const Vector<llvm::BasicBlock *> &visit_order,
 	}
 	else
 	{
+		if (subroutine_call_depth_var_id)
+		{
+			auto *reset_op = allocate(spv::OpStore);
+			reset_op->add_ids({ subroutine_call_depth_var_id, builder().makeUintConstant(0) });
+			entry->ir.operations.push_back(reset_op);
+		}
+
 		call_op = allocate(spv::OpFunctionCall, builder().makeVoidType());
 		call_op->add_id(patch_func->getId());
 		entry->ir.operations.push_back(call_op);
@@ -8362,52 +9005,125 @@ Converter::Impl::build_hull_main(const Vector<llvm::BasicBlock *> &visit_order,
 			emit_patch_output_lowering(entry);
 	}
 
-	return { entry, spirv_module.get_entry_function() };
+	return { entry, spirv_module.get_entry_function(), false, false };
 }
 
-void Converter::Impl::build_function_bb_visit_order_inner_analysis(
-	Vector<llvm::BasicBlock *> &bbs, UnorderedSet<llvm::BasicBlock *> &visited,
-	llvm::BasicBlock *bb)
+Vector<llvm::BasicBlock *> Converter::Impl::build_function_bb_visit_order_and_register(
+		llvm::Function *func, CFGNodePool &pool)
 {
-	if (visited.count(bb))
-		return;
-	visited.insert(bb);
+	unsigned visit_index = 0;
+	auto bbs = build_function_bb_visit_order(func);
+	for (auto *bb : bbs)
+		build_function_bb_visit_register(bb, pool, to_string(visit_index++));
 
-	// Check for special case where we optimize to direct branch.
-	auto *term = bb->getTerminator();
-	if (auto *inst = llvm::dyn_cast<llvm::BranchInst>(term))
+	for (auto *bb : bbs)
 	{
-		if (inst->isConditional())
+		auto *term = bb->getTerminator();
+		if (auto *inst = llvm::dyn_cast<llvm::BranchInst>(term))
 		{
-			bool cond_value;
-			if (can_optimize_conditional_branch_to_static(*this, inst->getCondition(), cond_value))
+			if (inst->isConditional())
 			{
-				auto *succ = inst->getSuccessor(cond_value ? 0 : 1);
-				build_function_bb_visit_order_inner_analysis(bbs, visited, succ);
-				bbs.push_back(bb);
-				return;
+				bool cond_value;
+				if (can_optimize_conditional_branch_to_static(*this, inst->getCondition(), cond_value))
+				{
+					auto *succ = inst->getSuccessor(cond_value ? 0 : 1);
+					bb_map[bb]->node->add_branch(bb_map[succ]->node);
+					continue;
+				}
 			}
 		}
+
+		for (auto itr = llvm::succ_begin(bb); itr != llvm::succ_end(bb); ++itr)
+			bb_map[bb]->node->add_branch(bb_map[*itr]->node);
 	}
 
-	for (auto itr = llvm::succ_begin(bb); itr != llvm::succ_end(bb); ++itr)
-	{
-		auto *succ = *itr;
-		build_function_bb_visit_order_inner_analysis(bbs, visited, succ);
-	}
-
-	bbs.push_back(bb);
+	return bbs;
 }
 
-Vector<llvm::BasicBlock *> Converter::Impl::build_function_bb_visit_order_analysis(llvm::Function *func)
+static inline String get_function_name(const llvm::Function *func)
 {
-	if (!func)
+#ifdef HAVE_LLVMBC
+	return func->getName();
+#else
+	return String(func->getName().str().c_str());
+#endif
+}
+
+Vector<llvm::BasicBlock *> Converter::Impl::build_function_bb_visit_order(llvm::Function *func)
+{
+	if (!func || func->empty())
 		return {};
 
+	UnorderedSet<llvm::BasicBlock *> resolved;
 	UnorderedSet<llvm::BasicBlock *> visited;
 	Vector<llvm::BasicBlock *> visit_order;
 	auto *entry = &func->getEntryBlock();
-	build_function_bb_visit_order_inner_analysis(visit_order, visited, entry);
+
+	// Vaguely copy-paste from the structurizer. The types are completely different
+	// and trying to make some frankenstein abstracted template is just not worth it.
+	Vector<llvm::BasicBlock *> visit_stack;
+	visit_stack.push_back(entry);
+	bool keep_iterating;
+
+	const auto push_op = [&](llvm::BasicBlock *bb)
+	{
+		if (visited.count(bb))
+			return;
+		visited.insert(bb);
+
+		// Check for special case where we optimize to direct branch.
+		auto *term = bb->getTerminator();
+		if (auto *inst = llvm::dyn_cast<llvm::BranchInst>(term))
+		{
+			if (inst->isConditional())
+			{
+				bool cond_value;
+				if (can_optimize_conditional_branch_to_static(*this, inst->getCondition(), cond_value))
+				{
+					auto *succ = inst->getSuccessor(cond_value ? 0 : 1);
+					if (!has_element(visited, succ))
+						visit_stack.push_back(succ);
+					return;
+				}
+			}
+		}
+
+		for (auto itr = llvm::succ_begin(bb); itr != llvm::succ_end(bb); ++itr)
+		{
+			auto *succ = *itr;
+			if (!has_element(visited, succ))
+				visit_stack.push_back(succ);
+		}
+	};
+
+	while (!visit_stack.empty())
+	{
+		// Fan-out
+		do
+		{
+			auto *to_visit = visit_stack.back();
+			size_t last_visited_size = visit_stack.size();
+
+			push_op(to_visit);
+			keep_iterating = last_visited_size != visit_stack.size();
+			// Reverse to avoid nuking shader caches. The first recursion entry will be picked first.
+			if (keep_iterating)
+				std::reverse(visit_stack.begin() + last_visited_size, visit_stack.end());
+		} while (keep_iterating);
+
+		// Resolve the stack.
+		while (!visit_stack.empty() && has_element(visited, visit_stack.back()))
+		{
+			auto *node = visit_stack.back();
+			if (!has_element(resolved, node))
+			{
+				visit_order.push_back(node);
+				resolved.insert(node);
+			}
+			visit_stack.pop_back();
+		}
+	}
+
 	// Get natural traverse order, input is post-traversal order.
 	std::reverse(visit_order.begin(), visit_order.end());
 	return visit_order;
@@ -8421,69 +9137,6 @@ void Converter::Impl::build_function_bb_visit_register(llvm::BasicBlock *bb, CFG
 	bb_map[bb]->node = entry_node;
 	entry_node->name = std::move(tag);
 	metas.push_back(std::move(entry_meta));
-}
-
-// This only exists so that we can avoid nuking all existing Fossilize caches with completely new shaders.
-// This traversal order is not a perfect reverse post-traversal,
-// so we cannot use it for analysis with alloca() -> CBV forwarding checks.
-// Once we are ready to consider doing large scale SPIR-V changes that invalidate all caches anyway,
-// we might as well get rid of this path in the same update and use the common analysis path.
-Vector<llvm::BasicBlock *> Converter::Impl::build_function_bb_visit_order_legacy(
-    llvm::Function *func, CFGNodePool &pool)
-{
-	if (!func)
-		return {};
-
-	auto *entry = &func->getEntryBlock();
-	build_function_bb_visit_register(entry, pool, ".entry");
-
-	Vector<llvm::BasicBlock *> to_process;
-	Vector<llvm::BasicBlock *> processing;
-	to_process.push_back(entry);
-	Vector<llvm::BasicBlock *> visit_order;
-
-	unsigned fake_label_id = 0;
-
-	const auto queue_visit_succ = [&](llvm::BasicBlock *block, llvm::BasicBlock *succ) {
-		if (!bb_map.count(succ))
-		{
-			to_process.push_back(succ);
-			build_function_bb_visit_register(succ, pool, dxil_spv::to_string(++fake_label_id));
-		}
-
-		bb_map[block]->node->add_branch(bb_map[succ]->node);
-	};
-
-	// Traverse the CFG and register all blocks in the pool.
-	while (!to_process.empty())
-	{
-		std::swap(to_process, processing);
-		for (auto *block : processing)
-		{
-			visit_order.push_back(block);
-
-			auto *term = block->getTerminator();
-			if (auto *inst = llvm::dyn_cast<llvm::BranchInst>(term))
-			{
-				if (inst->isConditional())
-				{
-					bool cond_value;
-					if (can_optimize_conditional_branch_to_static(*this, inst->getCondition(), cond_value))
-					{
-						auto *succ = inst->getSuccessor(cond_value ? 0 : 1);
-						queue_visit_succ(block, succ);
-						continue;
-					}
-				}
-			}
-
-			for (auto itr = llvm::succ_begin(block); itr != llvm::succ_end(block); ++itr)
-				queue_visit_succ(block, *itr);
-		}
-		processing.clear();
-	}
-
-	return visit_order;
 }
 
 void Converter::Impl::emit_write_instrumentation_invocation_id(CFGNode *node)
@@ -8502,13 +9155,216 @@ void Converter::Impl::emit_write_instrumentation_invocation_id(CFGNode *node)
 	add(store);
 }
 
-void Converter::Impl::gather_function_dependencies(llvm::Function *caller, Vector<llvm::Function *> &funcs)
+bool Converter::Impl::types_compatible(const llvm::Type *a, const llvm::Type *b, unsigned depth)
 {
-	if (std::find(funcs.begin(), funcs.end(), caller) != funcs.end())
-		return;
+	if (a == b)
+		return true;
+	if (!a || !b || depth > 32)
+		return false;
 
-	// Avoid exponential explosion while traversing.
-	funcs.push_back(caller);
+	auto id = a->getTypeID();
+	if (id != b->getTypeID())
+		return false;
+
+	switch (id)
+	{
+	case llvm::Type::TypeID::VoidTyID:
+	case llvm::Type::TypeID::HalfTyID:
+	case llvm::Type::TypeID::FloatTyID:
+	case llvm::Type::TypeID::DoubleTyID:
+	case llvm::Type::TypeID::LabelTyID:
+	case llvm::Type::TypeID::MetadataTyID:
+	case llvm::Type::TypeID::OpaqueTyID:
+		return true;
+
+	case llvm::Type::TypeID::IntegerTyID:
+		return a->getIntegerBitWidth() == b->getIntegerBitWidth();
+
+	case llvm::Type::TypeID::VectorTyID:
+		return a->getVectorNumElements() == b->getVectorNumElements() &&
+		       types_compatible(a->getVectorElementType(), b->getVectorElementType(), depth + 1);
+
+	case llvm::Type::TypeID::ArrayTyID:
+		return a->getArrayNumElements() == b->getArrayNumElements() &&
+		       types_compatible(a->getArrayElementType(), b->getArrayElementType(), depth + 1);
+
+	case llvm::Type::TypeID::PointerTyID:
+		return a->getPointerAddressSpace() == b->getPointerAddressSpace() &&
+		       types_compatible(a->getPointerElementType(), b->getPointerElementType(), depth + 1);
+
+	case llvm::Type::TypeID::StructTyID:
+	{
+		auto is_hit_object = [](const llvm::Type *t) {
+			auto *st = llvm::cast<llvm::StructType>(t);
+			return st->hasName() && st->getName() == "dx.types.HitObject";
+		};
+		if (is_hit_object(a) != is_hit_object(b))
+			return false;
+		unsigned n = a->getStructNumElements();
+		if (n != b->getStructNumElements())
+			return false;
+		for (unsigned i = 0; i < n; i++)
+			if (!types_compatible(a->getStructElementType(i), b->getStructElementType(i), depth + 1))
+				return false;
+		return true;
+	}
+
+	case llvm::Type::TypeID::FunctionTyID:
+	{
+		auto *fa = llvm::cast<llvm::FunctionType>(a);
+		auto *fb = llvm::cast<llvm::FunctionType>(b);
+		unsigned n = fa->getNumParams();
+		if (n != fb->getNumParams())
+			return false;
+		if (!types_compatible(fa->getReturnType(), fb->getReturnType(), depth + 1))
+			return false;
+		for (unsigned i = 0; i < n; i++)
+			if (!types_compatible(fa->getParamType(i), fb->getParamType(i), depth + 1))
+				return false;
+		return true;
+	}
+
+	default:
+		return false;
+	}
+}
+
+static llvm::Function *find_defined_function_in_module(const llvm::Module &mod, const String &defined_name)
+{
+#ifdef HAVE_LLVMBC
+	for (llvm::Function *f : mod)
+	{
+		if (!f || f->empty())
+			continue;
+		if (f->getName() == defined_name || mangled_entry_points_equal(f->getName().c_str(), defined_name.c_str()))
+			return f;
+	}
+#else
+	for (const llvm::Function &f : mod)
+	{
+		if (f.empty())
+			continue;
+		String fname(f.getName().str().c_str());
+		if (fname == defined_name || mangled_entry_points_equal(fname.c_str(), defined_name.c_str()))
+			return const_cast<llvm::Function *>(&f);
+	}
+#endif
+	return nullptr;
+}
+
+llvm::Function *Converter::Impl::resolve_callee_function(llvm::Function *fn, bool *ambiguous)
+{
+	if (ambiguous)
+		*ambiguous = false;
+
+	if (!fn || !fn->empty())
+		return fn;
+
+	auto cached = resolved_external_functions.find(fn);
+	if (cached != resolved_external_functions.end())
+	{
+		if (ambiguous)
+			*ambiguous = cached->second.ambiguous;
+		return cached->second.def_func;
+	}
+
+	String call_name = get_function_name(fn);
+	String call_plain = demangle_entry_point(call_name);
+	const llvm::FunctionType *call_type = fn->getFunctionType();
+
+	// Lazily resolve each external entry's llvm::Function * inside its module.
+	for (auto &ext : external_functions)
+	{
+		if (!ext.def_func && ext.bitcode_parser)
+			ext.def_func = find_defined_function_in_module(ext.bitcode_parser->get_module(), ext.defined_name);
+	}
+
+	// Pass 1: exact mangled name match + structural signature compatibility.
+	llvm::Function *matched = nullptr;
+	bool is_ambiguous = false;
+
+	for (const auto &ext : external_functions)
+	{
+		if (!ext.def_func)
+			continue;
+
+		const String *mangled_alias = nullptr;
+		if (!ext.exported_mangled_name.empty())
+			mangled_alias = &ext.exported_mangled_name;
+		else if (ext.exported_plain_name.empty())
+			mangled_alias = &ext.defined_name;
+
+		if (!mangled_alias)
+			continue;
+
+		if (!mangled_entry_points_equal(call_name.c_str(), mangled_alias->c_str()))
+			continue;
+
+		if (!types_compatible(call_type, ext.def_func->getFunctionType()))
+			continue;
+
+		if (!matched)
+			matched = ext.def_func;
+		else if (matched != ext.def_func)
+		{
+			is_ambiguous = true;
+			matched = nullptr;
+			break;
+		}
+	}
+
+	// Pass 2: unmangled alias match + structural signature compatibility (handles overloads and ExportToRename).
+	if (!matched && !is_ambiguous)
+	{
+		for (const auto &ext : external_functions)
+		{
+			if (!ext.def_func)
+				continue;
+
+			String plain_alias;
+			if (!ext.exported_plain_name.empty())
+				plain_alias = ext.exported_plain_name;
+			else if (ext.exported_mangled_name.empty())
+				plain_alias = demangle_entry_point(ext.defined_name);
+			else
+				continue;
+
+			if (call_plain != plain_alias)
+				continue;
+
+			if (!types_compatible(call_type, ext.def_func->getFunctionType()))
+				continue;
+
+			if (!matched)
+				matched = ext.def_func;
+			else if (matched != ext.def_func)
+			{
+				is_ambiguous = true;
+				matched = nullptr;
+				break;
+			}
+		}
+	}
+
+	resolved_external_functions[fn] = { matched, is_ambiguous };
+	if (ambiguous)
+		*ambiguous = is_ambiguous;
+	return matched;
+}
+
+bool Converter::Impl::gather_function_dependencies(llvm::Function *caller, Vector<llvm::Function *> &funcs,
+                                                   UnorderedSet<llvm::Function *> &visiting)
+{
+	if (visiting.count(caller) != 0)
+	{
+		LOGE("Recursive function call cycle detected involving '%s'.\n", get_function_name(caller).c_str());
+		return false;
+	}
+
+	if (std::find(funcs.begin(), funcs.end(), caller) != funcs.end())
+		return true;
+
+	visiting.insert(caller);
 
 	for (auto &bb : *caller)
 	{
@@ -8517,18 +9373,201 @@ void Converter::Impl::gather_function_dependencies(llvm::Function *caller, Vecto
 			if (const auto *call_inst = llvm::dyn_cast<llvm::CallInst>(&inst))
 			{
 				auto *fn = call_inst->getCalledFunction();
-				if (strncmp(fn->getName().data(), "dx.op", 5) != 0 &&
+				if (!fn)
+					continue;
+				if (strncmp(fn->getName().data(), "dx.op.", 6) != 0 &&
 				    strncmp(fn->getName().data(), "llvm.", 5) != 0)
 				{
-					gather_function_dependencies(fn, funcs);
+					bool ambiguous = false;
+					llvm::Function *resolved = resolve_callee_function(fn, &ambiguous);
+					if (ambiguous)
+					{
+						LOGE("External function call '%s' is ambiguous.\n", get_function_name(fn).c_str());
+						return false;
+					}
+					if (!resolved)
+					{
+						LOGE("Function '%s' is declared but has no definition.\n", get_function_name(fn).c_str());
+						return false;
+					}
+					if (!gather_function_dependencies(resolved, funcs, visiting))
+						return false;
 				}
 			}
 		}
 	}
 
+	visiting.erase(caller);
+
 	// Ensure leaves come before their caller.
-	funcs.erase(std::find(funcs.begin(), funcs.end(), caller));
 	funcs.push_back(caller);
+	return true;
+}
+
+bool Converter::Impl::is_eligible_dxilconv_subroutine(const llvm::Function *leaf_func,
+                                                      const llvm::Function *entry_func)
+{
+	if (execution_model_lib_target || !leaf_func)
+		return false;
+
+	if (leaf_func == entry_func || leaf_func == execution_mode_meta.patch_constant_function)
+		return false;
+
+	if (leaf_func->empty())
+		return false;
+
+	auto &primary_module = bitcode_parser.get_module();
+	if (get_function_module(leaf_func) != &primary_module)
+		return false;
+
+#ifdef HAVE_LLVMBC
+	if (leaf_func->get_structured_control_flow())
+		return false;
+#endif
+
+	const auto *fn_type = leaf_func->getFunctionType();
+	if (!fn_type || fn_type->getNumParams() != 0 ||
+	    fn_type->getReturnType()->getTypeID() != llvm::Type::TypeID::VoidTyID)
+		return false;
+
+	if (module_is_dxilconv(primary_module))
+		return true;
+
+	String name = get_function_name(leaf_func);
+	return strncmp(name.c_str(), "dx.label.", 9) == 0 ||
+	       strncmp(name.c_str(), "dx.fb.", 6) == 0;
+}
+
+uint32_t Converter::Impl::compute_dxilconv_subroutine_depth_dfs(
+    const llvm::Function *caller,
+    const llvm::Function *entry_func,
+    UnorderedMap<const llvm::Function *, uint32_t> &memo,
+    UnorderedSet<const llvm::Function *> &in_stack)
+{
+	if (!caller || caller->empty())
+		return 0;
+
+	auto memo_itr = memo.find(caller);
+	if (memo_itr != memo.end())
+		return memo_itr->second;
+
+	if (!in_stack.insert(caller).second)
+		return DXBCSubroutineNestingLimit + 1;
+
+	uint32_t max_depth = 0;
+	for (auto &bb : *caller)
+	{
+		for (auto &inst : bb)
+		{
+			const auto *call_inst = llvm::dyn_cast<llvm::CallInst>(&inst);
+			if (!call_inst)
+				continue;
+
+			auto *fn = call_inst->getCalledFunction();
+			if (!fn)
+				continue;
+			if (strncmp(fn->getName().data(), "dx.op.", 6) == 0 ||
+			    strncmp(fn->getName().data(), "llvm.", 5) == 0)
+				continue;
+
+			llvm::Function *resolved = resolve_callee_function(fn);
+			if (!resolved || resolved->empty())
+				continue;
+
+			bool resolved_eligible = is_eligible_dxilconv_subroutine(resolved, entry_func);
+			uint32_t candidate = compute_dxilconv_subroutine_depth_dfs(resolved, entry_func, memo, in_stack);
+			if (resolved_eligible && candidate <= DXBCSubroutineNestingLimit)
+				candidate += 1;
+			if (candidate > max_depth)
+				max_depth = candidate;
+		}
+	}
+
+	in_stack.erase(caller);
+	memo[caller] = max_depth;
+	return max_depth;
+}
+
+uint32_t Converter::Impl::compute_max_dxilconv_subroutine_depth(const llvm::Function *entry_func,
+                                                                const Vector<llvm::Function *> &callees)
+{
+	if (execution_model_lib_target)
+		return 0;
+
+	bool has_eligible = false;
+	for (auto *leaf_func : callees)
+	{
+		if (is_eligible_dxilconv_subroutine(leaf_func, entry_func))
+		{
+			has_eligible = true;
+			break;
+		}
+	}
+	if (!has_eligible)
+		return 0;
+
+	UnorderedMap<const llvm::Function *, uint32_t> memo;
+	UnorderedSet<const llvm::Function *> in_stack;
+	uint32_t max_depth = 0;
+
+	if (entry_func)
+	{
+		uint32_t d = compute_dxilconv_subroutine_depth_dfs(entry_func, entry_func, memo, in_stack);
+		if (d > max_depth)
+			max_depth = d;
+	}
+	if (execution_mode_meta.patch_constant_function)
+	{
+		uint32_t d = compute_dxilconv_subroutine_depth_dfs(
+		    execution_mode_meta.patch_constant_function, entry_func, memo, in_stack);
+		if (d > max_depth)
+			max_depth = d;
+	}
+
+	return max_depth;
+}
+
+void Converter::Impl::build_dxilconv_subroutine_guard(CFGNodePool &pool, CFGNode *&out_guard_node,
+                                                      CFGNode *&out_inc_node, spv::Id &out_saved_depth_id)
+{
+	spv::Id u32_type = builder().makeUintType(32);
+	spv::Id bool_type = builder().makeBoolType();
+
+	auto *guard_node = pool.create_node();
+	guard_node->name = "dxbc_call_guard";
+	auto *overflow_ret_node = pool.create_node();
+	overflow_ret_node->name = "dxbc_call_overflow";
+	auto *inc_node = pool.create_node();
+	inc_node->name = "dxbc_call_enter";
+
+	auto *load_op = allocate(spv::OpLoad, u32_type);
+	load_op->add_id(subroutine_call_depth_var_id);
+	guard_node->ir.operations.push_back(load_op);
+
+	auto *cmp_op = allocate(spv::OpUGreaterThanEqual, bool_type);
+	cmp_op->add_ids({ load_op->id, builder().makeUintConstant(DXBCSubroutineNestingLimit) });
+	guard_node->ir.operations.push_back(cmp_op);
+
+	guard_node->ir.terminator.type = Terminator::Type::Condition;
+	guard_node->ir.terminator.conditional_id = cmp_op->id;
+	guard_node->ir.terminator.true_block = overflow_ret_node;
+	guard_node->ir.terminator.false_block = inc_node;
+	guard_node->add_branch(overflow_ret_node);
+	guard_node->add_branch(inc_node);
+
+	overflow_ret_node->ir.terminator.type = Terminator::Type::Return;
+
+	auto *add_op = allocate(spv::OpIAdd, u32_type);
+	add_op->add_ids({ load_op->id, builder().makeUintConstant(1) });
+	inc_node->ir.operations.push_back(add_op);
+
+	auto *store_op = allocate(spv::OpStore);
+	store_op->add_ids({ subroutine_call_depth_var_id, add_op->id });
+	inc_node->ir.operations.push_back(store_op);
+
+	out_guard_node = guard_node;
+	out_inc_node = inc_node;
+	out_saved_depth_id = load_op->id;
 }
 
 bool Converter::Impl::build_callee_functions(CFGNodePool &pool,
@@ -8537,20 +9576,43 @@ bool Converter::Impl::build_callee_functions(CFGNodePool &pool,
 {
 	llvm::Function *func = get_entry_point_function(entry_point_meta);
 
+	if (compute_max_dxilconv_subroutine_depth(func, callees) > DXBCSubroutineNestingLimit)
+	{
+		subroutine_call_depth_var_id = create_variable_with_initializer(
+		    spv::StorageClassPrivate, builder().makeUintType(32), builder().makeUintConstant(0), "dxbc_call_depth");
+	}
+
 	for (auto *leaf_func : callees)
 	{
 		if (leaf_func == func || leaf_func == execution_mode_meta.patch_constant_function)
 			continue;
 
+		if (leaf_func->empty())
+		{
+			LOGE("Function '%s' is declared but has no definition.\n", get_function_name(leaf_func).c_str());
+			return false;
+		}
+
+		ScopedModule scoped_mod(current_module, get_function_module(leaf_func));
+
 		Vector<spv::Id> arg_types;
 		spv::Block *spv_entry;
 
-		// Cannot safely use function-local undefs now.
-		shader_analysis.global_undefs = true;
-
 		arg_types.reserve(leaf_func->getFunctionType()->getNumParams());
 		for (uint32_t i = 0; i < leaf_func->getFunctionType()->getNumParams(); i++)
-			arg_types.push_back(get_type_id(leaf_func->getFunctionType()->getParamType(i)));
+		{
+			auto *param_type = leaf_func->getFunctionType()->getParamType(i);
+			if (param_type->getTypeID() == llvm::Type::TypeID::PointerTyID &&
+			    DXIL::AddressSpace(param_type->getPointerAddressSpace()) == DXIL::AddressSpace::Thread)
+			{
+				// Thread pointer parameters are always Function pointers since address space 0 cannot
+				// distinguish Function from Private.
+				arg_types.push_back(
+				    builder().makePointer(spv::StorageClassFunction, get_type_id(param_type->getPointerElementType())));
+			}
+			else
+				arg_types.push_back(get_type_id(param_type));
+		}
 
 		auto *spv_func =
 		    builder().makeFunctionEntry(spv::NoPrecision, get_type_id(leaf_func->getFunctionType()->getReturnType()),
@@ -8565,23 +9627,43 @@ bool Converter::Impl::build_callee_functions(CFGNodePool &pool,
 
 		auto arg_iter = leaf_func->arg_begin();
 		for (uint32_t i = 0, n = leaf_func->getFunctionType()->getNumParams(); i < n; i++, ++arg_iter)
+		{
 			rewrite_value(&*arg_iter, spv_func->getParamId(i));
+			if (arg_iter->getType()->getTypeID() == llvm::Type::TypeID::PointerTyID &&
+			    DXIL::AddressSpace(arg_iter->getType()->getPointerAddressSpace()) == DXIL::AddressSpace::Thread)
+			{
+				handle_to_storage_class[&*arg_iter] = spv::StorageClassFunction;
+			}
+		}
 
-		auto visit_order = build_function_bb_visit_order_analysis(leaf_func);
+		auto visit_order = build_function_bb_visit_order_and_register(leaf_func, pool);
 
-		for (auto *bb : visit_order)
-			build_function_bb_visit_register(bb, pool, "");
-
-		for (auto *bb : visit_order)
-			for (auto itr = llvm::succ_begin(bb); itr != llvm::succ_end(bb); ++itr)
-				bb_map[bb]->node->add_branch(bb_map[*itr]->node);
+		bool guard_subroutine = subroutine_call_depth_var_id != 0 &&
+		                        is_eligible_dxilconv_subroutine(leaf_func, func);
+		CFGNode *guard_node = nullptr;
+		CFGNode *inc_node = nullptr;
+		if (guard_subroutine)
+			build_dxilconv_subroutine_guard(pool, guard_node, inc_node, active_subroutine_saved_depth_id);
 
 		builder().setBuildPoint(spv_entry);
 		auto *entry = convert_function(visit_order, false);
+		active_subroutine_saved_depth_id = 0;
 		if (!entry)
 			return false;
 
-		leaves.push_back({ entry, spv_func });
+		if (guard_subroutine)
+		{
+			inc_node->ir.terminator.type = Terminator::Type::Branch;
+			inc_node->ir.terminator.direct_block = entry;
+			inc_node->add_branch(entry);
+			entry = guard_node;
+		}
+
+		bool leaf_is_structured = false;
+#ifdef HAVE_LLVMBC
+		leaf_is_structured = leaf_func->get_structured_control_flow();
+#endif
+		leaves.push_back({ entry, spv_func, leaf_is_structured });
 	}
 
 	builder().setBuildPoint(spirv_module.get_entry_function()->getEntryBlock());
@@ -8768,6 +9850,12 @@ CFGNode *Converter::Impl::convert_function(const Vector<llvm::BasicBlock *> &vis
 		}
 		else if (auto *inst = llvm::dyn_cast<llvm::ReturnInst>(instruction))
 		{
+			if (active_subroutine_saved_depth_id)
+			{
+				auto *store_op = allocate(spv::OpStore);
+				store_op->add_ids({ subroutine_call_depth_var_id, active_subroutine_saved_depth_id });
+				node->ir.operations.push_back(store_op);
+			}
 			node->ir.terminator.type = Terminator::Type::Return;
 			if (inst->getReturnValue())
 				node->ir.terminator.return_value = get_id_for_value(inst->getReturnValue());
@@ -8986,7 +10074,7 @@ void Converter::Impl::analyze_instructions_post_execution_modes()
 	}
 }
 
-bool Converter::Impl::analyze_instructions(llvm::Function *func)
+bool Converter::Impl::analyze_instructions(llvm::Function *func, const Vector<llvm::BasicBlock *> &visit_order)
 {
 	// Need to analyze this in two stages.
 	// In the first stage, we need to analyze:
@@ -9000,8 +10088,6 @@ bool Converter::Impl::analyze_instructions(llvm::Function *func)
 
 	if (func && options.propagate_precise && !options.force_precise)
 		propagate_precise(func);
-
-	auto visit_order = build_function_bb_visit_order_analysis(func);
 
 	for (auto *bb : visit_order)
 	{
@@ -9026,6 +10112,11 @@ bool Converter::Impl::analyze_instructions(llvm::Function *func)
 			else if (auto *phi_inst = llvm::dyn_cast<llvm::PHINode>(&inst))
 			{
 				if (!analyze_phi_instruction(*this, phi_inst))
+					return false;
+			}
+			else if (auto *sel_inst = llvm::dyn_cast<llvm::SelectInst>(&inst))
+			{
+				if (!analyze_select_instruction(*this, sel_inst))
 					return false;
 			}
 			else if (auto *atomicrmw_inst = llvm::dyn_cast<llvm::AtomicRMWInst>(&inst))
@@ -9099,6 +10190,9 @@ bool Converter::Impl::analyze_instructions(llvm::Function *func)
 		nvapi.reset();
 	}
 
+	if (!analyze_hitobject_nv_phis(*this, visit_order))
+		return false;
+
 	for (auto &alloc : alloca_tracking)
 	{
 		// Mark required resource aliases before we emit resources. Defer some work until after resource creation.
@@ -9111,15 +10205,102 @@ bool Converter::Impl::analyze_instructions(llvm::Function *func)
 	ags.reset_analysis();
 	nvapi.reset_analysis();
 
-	if (shader_analysis.require_wmma)
+	if (shader_analysis.require_wmma || shader_analysis.require_linalg)
 		execution_mode_meta.memory_model = spv::MemoryModelVulkan;
 
 	return true;
 }
 
+const LinAlgModuleTypes *Converter::Impl::get_linalg_module_types()
+{
+	if (!current_module)
+		return nullptr;
+
+	auto itr = linalg.module_types.find(current_module);
+	if (itr != linalg.module_types.end())
+		return &itr->second;
+
+	LinAlgModuleTypes parsed;
+	if (!parsed.parse(*current_module))
+		return nullptr;
+
+	auto inserted = linalg.module_types.emplace(current_module, std::move(parsed));
+	return &inserted.first->second;
+}
+
 bool Converter::Impl::composite_is_accessed(const llvm::Value *composite) const
 {
 	return llvm_composite_meta.find(composite) != llvm_composite_meta.end();
+}
+
+bool Converter::Impl::declares_globally_coherent_images()
+{
+	for (auto &use : llvm_annotate_handle_uses)
+	{
+		auto &annotation = use.second;
+		if ((annotation.coherent || annotation.rov) &&
+			annotation.resource_kind != DXIL::ResourceKind::RawBuffer &&
+		    annotation.resource_kind != DXIL::ResourceKind::StructuredBuffer)
+		{
+			return true;
+		}
+	}
+
+	for (size_t table_idx = 0; table_idx < resource_tables.size(); table_idx++)
+	{
+		const auto &table = resource_tables[table_idx];
+		const llvm::MDNode *uavs = table.type_metas[uint32_t(DXIL::ResourceType::UAV)];
+		if (!uavs)
+			continue;
+
+		bool external_module = table_idx != 0;
+		unsigned num_uavs = uavs->getNumOperands();
+		for (unsigned i = 0; i < num_uavs; i++)
+		{
+			auto *uav = llvm::cast<llvm::MDNode>(uavs->getOperand(i));
+			if (external_module)
+			{
+				unsigned index = table.index_offset[uint32_t(DXIL::ResourceType::UAV)] + get_constant_metadata(uav, 0);
+				auto var_meta = get_resource_variable_meta(uav);
+				if ((!var_meta.is_lib_variable || !var_meta.is_active) &&
+				    active_external_resources[uint32_t(DXIL::ResourceType::UAV)].count(index) == 0)
+					continue;
+			}
+
+			auto resource_kind = static_cast<DXIL::ResourceKind>(get_constant_metadata(uav, 6));
+			bool is_rov = get_constant_metadata(uav, 9) != 0;
+			bool globally_coherent = get_constant_metadata(uav, 7) != 0 || is_rov;
+
+			// Technically, we don't know if we're going to map a buffer into texel buffer,
+			// but this is only for workaround purposes.
+			if (globally_coherent &&
+			    resource_kind != DXIL::ResourceKind::RawBuffer &&
+			    resource_kind != DXIL::ResourceKind::StructuredBuffer)
+			{
+				return true;
+			}
+		}
+	}
+
+	return false;
+}
+
+ConvertedFunction::Function Converter::Impl::create_rov_main_wrapper(CFGNodePool &pool)
+{
+	spv::Block *code_entry;
+	auto *code_func =
+		builder().makeFunctionEntry(spv::NoPrecision, builder().makeVoidType(), "code_main", {}, {}, &code_entry);
+
+	code_func->moveLocalDeclarationsFrom(spirv_module.get_entry_function());
+
+	auto *entry = pool.create_node();
+	entry->ir.operations.push_back(allocate(spv::OpBeginInvocationInterlockEXT));
+	auto *call_op = allocate(spv::OpFunctionCall, builder().makeVoidType());
+	call_op->add_id(code_func->getId());
+	entry->ir.operations.push_back(call_op);
+	entry->ir.operations.push_back(allocate(spv::OpEndInvocationInterlockEXT));
+	entry->ir.terminator.type = Terminator::Type::Return;
+	return { entry, code_func };
 }
 
 ConvertedFunction Converter::Impl::convert_entry_point()
@@ -9130,6 +10311,13 @@ ConvertedFunction Converter::Impl::convert_entry_point()
 	entry_point_meta = get_entry_point_meta(module, options.entry_point.empty() ? nullptr : options.entry_point.c_str());
 	execution_model = get_execution_model(module, entry_point_meta);
 	execution_model_lib_target = get_execution_model_lib_target(module, entry_point_meta);
+
+	if (!module_is_dxbc_spirv(module))
+	{
+		// New code, just finally go with SPIR-V 1.6 + VkMM by default.
+		spirv_module.set_override_spirv_version(0x10600);
+		execution_mode_meta.memory_model = spv::MemoryModelVulkan;
+	}
 
 	if (execution_model_lib_target && execution_model == spv::ExecutionModelGLCompute)
 	{
@@ -9185,7 +10373,19 @@ ConvertedFunction Converter::Impl::convert_entry_point()
 	spirv_module.set_instruction_instrumentation_info(options.instruction_instrumentation);
 
 	llvm::Function *func = get_entry_point_function(entry_point_meta);
-	auto visit_order = build_function_bb_visit_order_legacy(func, pool);
+	if (func && func->empty())
+	{
+		LOGE("Entry point function '%s' is declared but has no definition.\n",
+		     get_function_name(func).c_str());
+		return result;
+	}
+	if (!func && execution_model != spv::ExecutionModelTessellationControl)
+	{
+		LOGE("Entry point function 'unknown' is declared but has no definition.\n");
+		return result;
+	}
+
+	auto visit_order = build_function_bb_visit_order_and_register(func, pool);
 	Vector<llvm::BasicBlock *> patch_visit_order;
 
 	// dxilconv emits somewhat broken code for min16float for resource access.
@@ -9201,6 +10401,11 @@ ConvertedFunction Converter::Impl::convert_entry_point()
 		spirv_module.enable_min16float_min_spec_simulation(true);
 	}
 
+#ifdef DXIL_SPIRV_DEBUG_DUMPING
+	if (GlobalConfiguration::get().experimental_unstructured_control_flow)
+		builder().addExtension("SPV_FROG_unstructured_control_flow");
+#endif
+
 	if (module_is_dxbc_spirv(module))
 	{
 		backend.skip_non_uniform_promotion = true;
@@ -9211,10 +10416,55 @@ ConvertedFunction Converter::Impl::convert_entry_point()
 	// Need to analyze some execution modes early which affect opcode analysis later.
 	if (!analyze_execution_modes_meta())
 		return result;
+	if (execution_mode_meta.gs_input_patch_control_points != 0)
+		need_bda = true;
 	if (!emit_resources_global_mapping())
 		return result;
-	if (!analyze_instructions(func))
+
+	Vector<llvm::Function *> callees;
+	UnorderedSet<llvm::Function *> visiting;
+	if (func && !gather_function_dependencies(func, callees, visiting))
 		return result;
+
+	for (auto *callee : callees)
+	{
+		if (!register_module_resource_table(get_function_module(callee)))
+			return result;
+	}
+
+	{
+		ScopedModule scoped_mod(current_module, &module);
+		if (!analyze_instructions(func, visit_order))
+			return result;
+	}
+
+	UnorderedSet<llvm::Function *> analyzed_callees;
+	if (func)
+		analyzed_callees.insert(func);
+
+	for (auto *leaf_func : callees)
+	{
+		if (!analyzed_callees.insert(leaf_func).second)
+			continue;
+		if (leaf_func->empty())
+		{
+			LOGE("Function '%s' is declared but has no definition.\n",
+			     get_function_name(leaf_func).c_str());
+			return result;
+		}
+		ScopedModule scoped_mod(current_module, get_function_module(leaf_func));
+		auto visit = build_function_bb_visit_order(leaf_func);
+		if (!analyze_instructions(leaf_func, visit))
+			return result;
+	}
+
+	if (options.quirks.legacy_memory_model_coherent_images &&
+	    declares_globally_coherent_images() &&
+	    !shader_analysis.require_wmma &&
+	    !shader_analysis.require_linalg)
+	{
+		execution_mode_meta.memory_model = spv::MemoryModelGLSL450;
+	}
 
 	spirv_module.emit_entry_point(get_execution_model(module, entry_point_meta), "main", need_bda,
 	                              execution_mode_meta.memory_model);
@@ -9222,22 +10472,52 @@ ConvertedFunction Converter::Impl::convert_entry_point()
 	if (!emit_execution_modes())
 		return result;
 
-	if (execution_mode_meta.patch_constant_function)
-		patch_visit_order = build_function_bb_visit_order_legacy(execution_mode_meta.patch_constant_function, pool);
+	if (!func && !execution_mode_meta.patch_constant_function)
+	{
+		LOGE("Hull shader entry point has neither control-point nor patch-constant function.\n");
+		return result;
+	}
 
-	Vector<llvm::Function *> callees;
-	if (func)
-		gather_function_dependencies(func, callees);
 	if (execution_mode_meta.patch_constant_function)
-		gather_function_dependencies(execution_mode_meta.patch_constant_function, callees);
+	{
+		if (execution_mode_meta.patch_constant_function->empty())
+		{
+			LOGE("Patch constant function '%s' is declared but has no definition.\n",
+			     get_function_name(execution_mode_meta.patch_constant_function).c_str());
+			return result;
+		}
+		patch_visit_order = build_function_bb_visit_order_and_register(execution_mode_meta.patch_constant_function, pool);
+
+		visiting.clear();
+		if (!gather_function_dependencies(execution_mode_meta.patch_constant_function, callees, visiting))
+			return result;
+
+		for (auto *callee : callees)
+		{
+			if (!register_module_resource_table(get_function_module(callee)))
+				return result;
+		}
+
+		for (auto *leaf_func : callees)
+		{
+			if (!analyzed_callees.insert(leaf_func).second)
+				continue;
+			if (leaf_func->empty())
+			{
+				LOGE("Function '%s' is declared but has no definition.\n",
+				     get_function_name(leaf_func).c_str());
+				return result;
+			}
+			ScopedModule scoped_mod(current_module, get_function_module(leaf_func));
+			auto visit = build_function_bb_visit_order(leaf_func);
+			if (!analyze_instructions(leaf_func, visit))
+				return result;
+		}
+	}
+
 	for (auto *callee : callees)
 		for (auto &bb : *callee)
 			hit_object.blocks.push_back(&bb);
-
-	// Analyze all leaf functions.
-	for (auto *leaf_func : callees)
-		if (leaf_func != func && !analyze_instructions(leaf_func))
-			return result;
 
 	if (!emit_resources())
 		return result;
@@ -9249,7 +10529,7 @@ ConvertedFunction Converter::Impl::convert_entry_point()
 		return result;
 	if (!emit_other_variables())
 		return result;
-	if (!emit_global_variables())
+	if (!emit_global_variables(callees))
 		return result;
 
 	if (options.extended_non_semantic_info)
@@ -9275,34 +10555,33 @@ ConvertedFunction Converter::Impl::convert_entry_point()
 	if (!build_callee_functions(pool, callees, result.leaf_functions))
 		return result;
 
-	if (execution_model == spv::ExecutionModelTessellationControl)
-		result.entry = build_hull_main(visit_order, patch_visit_order, pool, result.leaf_functions);
-	else if (execution_mode_meta.declares_rov)
-		result.entry = build_rov_main(visit_order, pool, result.leaf_functions);
-	else if (execution_model_lib_target && execution_model == spv::ExecutionModelGLCompute)
-		result.entry = build_node_main(visit_order, pool, result.leaf_functions);
-	else
 	{
-		result.entry.entry = convert_function(visit_order, true);
-		if (shader_analysis.needs_auto_group_shared_barriers && options.quirks.group_shared_auto_barrier)
+		ScopedModule scoped_mod(current_module, &module);
+		if (execution_model == spv::ExecutionModelTessellationControl)
+			result.entry = build_hull_main(visit_order, patch_visit_order, pool, result.leaf_functions);
+		else if (execution_model_lib_target && execution_model == spv::ExecutionModelGLCompute)
+			result.entry = build_node_main(visit_order, pool, result.leaf_functions);
+		else
 		{
-			CFGStructurizer cfg{result.entry.entry, pool, spirv_module};
-			cfg.rewrite_auto_group_shared_barrier();
-		}
+			result.entry.entry = convert_function(visit_order, true);
 
-		if (shader_analysis.require_subgroup_shuffles)
-		{
-			CFGStructurizer cfg{result.entry.entry, pool, spirv_module};
-			cfg.flatten_subgroup_shuffles();
-		}
+			result.entry.func = spirv_module.get_entry_function();
 
-		if (options.quirks.fixup_loop_header_undef_phis)
-		{
-			CFGStructurizer cfg{result.entry.entry, pool, spirv_module};
-			cfg.fixup_loop_header_undef_phis();
-		}
+			result.entry.fixup_passes.flatten_subgroup_shuffles = shader_analysis.require_subgroup_shuffles;
+			result.entry.fixup_passes.fixup_loop_header_undef_phis = options.quirks.fixup_loop_header_undef_phis;
 
-		result.entry.func = spirv_module.get_entry_function();
+			// These passes cannot and should not be run before structurizer.
+			result.entry.fixup_passes.stage_io_analysis =
+				execution_model == spv::ExecutionModelVertex ||
+				execution_model == spv::ExecutionModelFragment ||
+				execution_model == spv::ExecutionModelTessellationEvaluation;
+			result.entry.fixup_passes.rov_analysis = execution_mode_meta.declares_rov;
+			result.entry.fixup_passes.rewrite_auto_group_shared_barrier =
+				shader_analysis.needs_auto_group_shared_barriers && options.quirks.group_shared_auto_barrier;
+			// TESC is handled by build_hull.
+			// Geometry is too weird to deal with here. Every EmitVertex makes everything undef.
+			// Compute doesn't have stage output. Mesh cannot be fixed up.
+		}
 	}
 
 #ifdef HAVE_LLVMBC
@@ -9310,8 +10589,6 @@ ConvertedFunction Converter::Impl::convert_entry_point()
 	{
 		// For TESC, the entry is a custom dispatch function.
 		result.entry.is_structured = execution_model != spv::ExecutionModelTessellationControl;
-		for (auto &leaf : result.leaf_functions)
-			leaf.is_structured = true;
 	}
 #endif
 
@@ -9462,13 +10739,23 @@ spv::Id Converter::Impl::create_variable_with_initializer(spv::StorageClass stor
 	return spirv_module.create_variable_with_initializer(storage, type_id, initializer, name);
 }
 
-spv::StorageClass Converter::Impl::get_effective_storage_class(const llvm::Value *value, spv::StorageClass fallback) const
+spv::StorageClass Converter::Impl::get_effective_storage_class_fixed(const llvm::Value *value, spv::StorageClass fallback) const
 {
 	auto itr = handle_to_storage_class.find(value);
 	if (itr != handle_to_storage_class.end())
 		return itr->second;
 	else
 		return fallback;
+}
+
+spv::StorageClass Converter::Impl::get_effective_storage_class_ptr_derived(const llvm::Value *value, spv::Id ptr_id) const
+{
+	// ptr_id may not be registered in the builder yet if it's an intermediate expression.
+	auto itr = handle_to_storage_class.find(value);
+	if (itr != handle_to_storage_class.end())
+		return itr->second;
+	else
+		return spirv_module.get_builder().getStorageClass(ptr_id);
 }
 
 bool Converter::Impl::get_needs_temp_storage_copy(const llvm::Value *value) const
@@ -9924,10 +11211,6 @@ void Converter::Impl::set_option(const OptionBase &cap)
 			options.quirks.robust_compute_quad_broadcast = true;
 			break;
 
-		case ShaderQuirk::PreciseFMA:
-			options.quirks.precise_fma = true;
-			break;
-
 		case ShaderQuirk::ClampWaveSizeToThreadGroup32:
 			options.quirks.clamp_wave_size_to_thread_group32 = true;
 			break;
@@ -9942,6 +11225,11 @@ void Converter::Impl::set_option(const OptionBase &cap)
 
 		case ShaderQuirk::ForceDenormPreserveFP16Conversions:
 			options.quirks.force_denorm_preserve_fp16_conversions = true;
+			break;
+
+		case ShaderQuirk::LegacyMemoryModelCoherentImages:
+			// Workaround for RADV pre 26.3.1.
+			options.quirks.legacy_memory_model_coherent_images = true;
 			break;
 
 		default:
@@ -10006,6 +11294,27 @@ void Converter::Impl::set_option(const OptionBase &cap)
 		options.multiview.draw_loop_base_spec_id = static_cast<const OptionViewInstancingDrawLoop &>(cap).base_spec_id;
 		break;
 
+	case Option::GSPatchRing:
+	{
+		auto &ring = static_cast<const OptionGSPatchRing &>(cap);
+		options.gs_patch_ring.va_lo_spec_id = ring.va_lo_spec_id;
+		options.gs_patch_ring.va_hi_spec_id = ring.va_hi_spec_id;
+		options.gs_patch_ring.stride_dwords_spec_id = ring.stride_dwords_spec_id;
+		break;
+	}
+
+	case Option::SampleCountCenterPatternBit:
+		options.sample_count_center_pattern_bit = static_cast<const OptionSampleCountCenterPatternBit &>(cap).enabled;
+		break;
+
+	case Option::MirrorPositionOutputLocation:
+		options.mirror_position_output_location = static_cast<const OptionMirrorPositionOutputLocation &>(cap).enabled;
+		break;
+
+	case Option::DebugBreakBehavior:
+		options.debug_break_behavior = static_cast<const OptionDebugBreakBehavior &>(cap).behavior;
+		break;
+
 	case Option::ViewInstancing:
 	{
 		auto &inst = static_cast<const OptionViewInstancing &>(cap);
@@ -10056,6 +11365,27 @@ void Converter::Impl::set_option(const OptionBase &cap)
 	{
 		auto &c = static_cast<const OptionConservativeSSBOVectorization &>(cap);
 		options.conservative_ssbo_vectorization = c.enabled;
+		break;
+	}
+
+	case Option::CooperativeMatrixMaintenance1Support:
+	{
+		auto &maint1 = static_cast<const OptionCooperativeMatrixMaintenance1Support &>(cap);
+		options.coopmat1 = maint1;
+		break;
+	}
+
+	case Option::LinearAlgebraSupport:
+	{
+		auto &linalg = static_cast<const OptionLinearAlgebraSupport &>(cap);
+		options.linear_algebra = linalg.enabled;
+		break;
+	}
+
+	case Option::Bfloat16Support:
+	{
+		auto &bf16 = static_cast<const OptionBfloat16Support &>(cap);
+		options.bfloat16 = bf16.enabled;
 		break;
 	}
 
@@ -10175,6 +11505,16 @@ void Converter::set_entry_point(const char *entry)
 	impl->options.entry_point = entry;
 }
 
+void Converter::add_external_function(const ExternalFunction &func)
+{
+	Impl::ExternalFunctionEntry entry = {};
+	entry.bitcode_parser = func.bitcode_parser;
+	entry.defined_name = func.defined_name;
+	entry.exported_mangled_name = func.exported_mangled_name;
+	entry.exported_plain_name = func.exported_plain_name;
+	impl->external_functions.push_back(std::move(entry));
+}
+
 void Converter::add_root_parameter_mapping(uint32_t root_parameter_index, uint32_t offset)
 {
 	impl->root_parameter_mappings.push_back({ root_parameter_index, offset });
@@ -10212,6 +11552,10 @@ GlobalConfiguration::GlobalConfiguration()
 			wmma_conv_hack = true;
 		else if (strcmp(env, "debug_simulate_min16float_min_spec") == 0)
 			simulate_min16float_min_spec = true;
+#ifdef DXIL_SPIRV_DEBUG_DUMPING
+		else if (strcmp(env, "experimental_unstructured_cfg") == 0)
+			experimental_unstructured_control_flow = true;
+#endif
 	}
 }
 } // namespace dxil_spv

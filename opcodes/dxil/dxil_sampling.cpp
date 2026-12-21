@@ -989,12 +989,36 @@ bool emit_get_dimensions_instruction(Converter::Impl &impl, const llvm::CallInst
 	if (extended && !get_constant_operand(instruction, 3, &divider))
 		return false;
 
-	Operation *levels_or_samples_op = nullptr;
+	spv::Id levels_or_samples_id = 0;
 	Operation *dimensions_op = nullptr;
+	Operation *raw_uav_dimensions_op = nullptr;
+	spv::Id raw_uav_dim_type_id = 0;
 	auto &access_meta = impl.llvm_composite_meta[instruction];
 	uint32_t num_coords = 0;
+	uint32_t raw_uav_num_coords = 0;
 	bool has_samples = false;
 	bool has_lod = false;
+	bool is_texture_uav = false;
+
+	if (meta.storage == spv::StorageClassPhysicalStorageBuffer)
+	{
+		// Undefined what happens, but we must not crash or emit out-of-bounds extracts.
+		if (access_meta.components > 1 || (access_meta.access_mask & ~1u) != 0)
+		{
+			spv::Id zero_id = builder.makeUintConstant(0);
+			Operation *op =
+			    impl.allocate(spv::OpCompositeConstruct, instruction, builder.makeVectorType(builder.makeUintType(32), 4));
+			op->add_ids({ builder.makeUintConstant(UINT32_MAX), zero_id, zero_id, zero_id });
+			impl.add(op);
+			access_meta.forced_composite = true;
+		}
+		else
+		{
+			access_meta.forced_composite = false;
+			impl.rewrite_value(instruction, builder.makeUintConstant(UINT32_MAX));
+		}
+		return true;
+	}
 
 	if (meta.storage == spv::StorageClassStorageBuffer)
 	{
@@ -1036,12 +1060,15 @@ bool emit_get_dimensions_instruction(Converter::Impl &impl, const llvm::CallInst
 			return false;
 
 		bool is_uav = builder.isStorageImageType(image_type_id);
+		is_texture_uav = is_uav && builder.getTypeDimensionality(image_type_id) != spv::DimBuffer;
 		has_samples = builder.isMultisampledImageType(image_type_id);
 		has_lod = !is_uav && builder.getTypeDimensionality(image_type_id) != spv::DimBuffer && !has_samples;
 
 		spv::Id dim_type_id = builder.makeUintType(32);
 		if (num_coords > 1)
 			dim_type_id = builder.makeVectorType(dim_type_id, num_coords);
+		raw_uav_num_coords = num_coords;
+		raw_uav_dim_type_id = dim_type_id;
 
 		// 22.4.14 resinfo. Querying for mip level out of range should return 0.
 		spv::Id level_in_range_id = 0;
@@ -1053,6 +1080,8 @@ bool emit_get_dimensions_instruction(Converter::Impl &impl, const llvm::CallInst
 			if (has_lod)
 				dimensions_op->add_id(impl.get_id_for_value(instruction->getOperand(2)));
 			impl.add(dimensions_op);
+			if (is_texture_uav)
+				raw_uav_dimensions_op = dimensions_op;
 
 			if (has_lod)
 			{
@@ -1090,7 +1119,38 @@ bool emit_get_dimensions_instruction(Converter::Impl &impl, const llvm::CallInst
 
 					// If we also need levels, no need to query twice.
 					if ((access_meta.access_mask & (1u << 3)) != 0)
-						levels_or_samples_op = levels;
+						levels_or_samples_id = levels->id;
+				}
+			}
+			else if (is_texture_uav)
+			{
+				auto *level_operand = instruction->getOperand(2);
+				if (!llvm::isa<llvm::UndefValue>(level_operand) &&
+				    (!llvm::isa<llvm::ConstantInt>(level_operand) ||
+				     llvm::cast<llvm::ConstantInt>(level_operand)->getUniqueInteger().getZExtValue() != 0))
+				{
+					auto *cmp = impl.allocate(spv::OpIEqual, builder.makeBoolType());
+					cmp->add_id(impl.get_id_for_value(level_operand));
+					cmp->add_id(builder.makeUintConstant(0));
+					impl.add(cmp);
+
+					level_in_range_id = cmp->id;
+
+					if (num_coords > 1)
+					{
+						spv::Id coords_vec[4];
+						for (uint32_t i = 0; i < num_coords; i++)
+							coords_vec[i] = cmp->id;
+						level_in_range_id = impl.build_vector(builder.makeBoolType(), coords_vec, num_coords);
+					}
+
+					auto *select = impl.allocate(spv::OpSelect, dim_type_id);
+					select->add_id(level_in_range_id);
+					select->add_id(dimensions_op->id);
+					select->add_id(builder.makeNullConstant(dim_type_id));
+					impl.add(select);
+
+					dimensions_op = select;
 				}
 			}
 		}
@@ -1153,25 +1213,72 @@ bool emit_get_dimensions_instruction(Converter::Impl &impl, const llvm::CallInst
 		}
 	}
 
-	if (!levels_or_samples_op && (access_meta.access_mask & (1u << 3)) != 0)
+	if (!levels_or_samples_id && (access_meta.access_mask & (1u << 3)) != 0)
 	{
 		if (has_lod)
 		{
-			levels_or_samples_op = impl.allocate(spv::OpImageQueryLevels, builder.makeUintType(32));
-			levels_or_samples_op->add_id(image_id);
-			impl.add(levels_or_samples_op);
+			auto *levels_op = impl.allocate(spv::OpImageQueryLevels, builder.makeUintType(32));
+			levels_op->add_id(image_id);
+			impl.add(levels_op);
+			levels_or_samples_id = levels_op->id;
 		}
 		else if (has_samples)
 		{
-			levels_or_samples_op = impl.allocate(spv::OpImageQuerySamples, builder.makeUintType(32));
-			levels_or_samples_op->add_id(image_id);
-			impl.add(levels_or_samples_op);
+			auto *samples_op = impl.allocate(spv::OpImageQuerySamples, builder.makeUintType(32));
+			samples_op->add_id(image_id);
+			impl.add(samples_op);
+			levels_or_samples_id = samples_op->id;
+
+			if (impl.options.sample_count_center_pattern_bit)
+			{
+				auto *masked_op = impl.allocate(spv::OpBitwiseAnd, builder.makeUintType(32));
+				masked_op->add_ids({ levels_or_samples_id, builder.makeUintConstant(0xffffu) });
+				impl.add(masked_op);
+				levels_or_samples_id = masked_op->id;
+			}
+		}
+		else if (is_texture_uav)
+		{
+			// Bound texture UAVs always have 1 mip level, while unbound NULL texture UAVs
+			// return 0 from OpImageQuerySize and must report 0 in .w (even when mipLevel > 0).
+			if (!raw_uav_dimensions_op)
+			{
+				raw_uav_dimensions_op = impl.allocate(spv::OpImageQuerySize, raw_uav_dim_type_id);
+				raw_uav_dimensions_op->add_id(image_id);
+				impl.add(raw_uav_dimensions_op);
+			}
+
+			spv::Id raw_x_id = raw_uav_dimensions_op->id;
+			if (raw_uav_num_coords > 1)
+			{
+				auto *extract_x = impl.allocate(spv::OpCompositeExtract, builder.makeUintType(32));
+				extract_x->add_id(raw_x_id);
+				extract_x->add_literal(0);
+				impl.add(extract_x);
+				raw_x_id = extract_x->id;
+			}
+
+			auto *is_bound_op = impl.allocate(spv::OpINotEqual, builder.makeBoolType());
+			is_bound_op->add_id(raw_x_id);
+			is_bound_op->add_id(builder.makeUintConstant(0));
+			impl.add(is_bound_op);
+
+			auto *levels_select = impl.allocate(spv::OpSelect, builder.makeUintType(32));
+			levels_select->add_id(is_bound_op->id);
+			levels_select->add_id(builder.makeUintConstant(1));
+			levels_select->add_id(builder.makeUintConstant(0));
+			impl.add(levels_select);
+			levels_or_samples_id = levels_select->id;
+		}
+		else
+		{
+			levels_or_samples_id = builder.makeUintConstant(0);
 		}
 	}
 
-	assert(levels_or_samples_op || dimensions_op);
+	assert(levels_or_samples_id || dimensions_op);
 
-	if (!levels_or_samples_op && dimensions_op)
+	if (!levels_or_samples_id && dimensions_op && access_meta.components <= num_coords)
 	{
 		if (num_coords == 1)
 			access_meta.forced_composite = false;
@@ -1179,17 +1286,17 @@ bool emit_get_dimensions_instruction(Converter::Impl &impl, const llvm::CallInst
 	}
 	else if (dimensions_op)
 	{
+		spv::Id zero_id = builder.makeUintConstant(0);
 		Operation *op =
 		    impl.allocate(spv::OpCompositeConstruct, instruction, builder.makeVectorType(builder.makeUintType(32), 4));
 		op->add_id(dimensions_op->id);
 
-		// This element cannot be statically accessed if we don't have LOD, so don't bother returning anything here.
-		// Otherwise, we need to pad out.
 		for (unsigned i = num_coords; i < 3; i++)
-			op->add_id(builder.createUndefined(builder.makeUintType(32)));
-		op->add_id(levels_or_samples_op->id);
+			op->add_id(zero_id);
+		op->add_id(levels_or_samples_id ? levels_or_samples_id : zero_id);
 
 		impl.add(op);
+		access_meta.forced_composite = true;
 	}
 	else
 	{
@@ -1198,7 +1305,7 @@ bool emit_get_dimensions_instruction(Converter::Impl &impl, const llvm::CallInst
 		access_meta.forced_composite = false;
 		access_meta.access_mask = 1;
 		access_meta.components = 1;
-		impl.rewrite_value(instruction, levels_or_samples_op->id);
+		impl.rewrite_value(instruction, levels_or_samples_id);
 	}
 
 	builder.addCapability(spv::CapabilityImageQuery);
@@ -1247,7 +1354,7 @@ bool emit_texture_store_instruction_dispatch(Converter::Impl &impl, const llvm::
 	op->add_id(impl.build_vector(builder.makeUintType(32), coord, num_coords_full));
 
 	spv::Id store_id = impl.build_vector(impl.get_type_id(instruction->getOperand(5)->getType()), write_values, 4);
-	store_id = impl.fixup_store_type_typed(meta.component_type, 4, store_id);
+	store_id = impl.fixup_store_type_typed(meta.component_type, 4, store_id, instruction->getOperand(5)->getType());
 	op->add_id(store_id);
 	builder.addCapability(spv::CapabilityStorageImageWriteWithoutFormat);
 
@@ -1973,7 +2080,16 @@ static spv::Id build_rasterizer_sample_count(Converter::Impl &impl)
 
 bool emit_get_render_target_sample_count(Converter::Impl &impl, const llvm::CallInst *instruction)
 {
-	impl.rewrite_value(instruction, build_rasterizer_sample_count(impl));
+	spv::Id count_id = build_rasterizer_sample_count(impl);
+	if (impl.options.sample_count_center_pattern_bit)
+	{
+		auto &builder = impl.builder();
+		auto *masked_op = impl.allocate(spv::OpBitwiseAnd, instruction, builder.makeUintType(32));
+		masked_op->add_ids({ count_id, builder.makeUintConstant(0xffffu) });
+		impl.add(masked_op);
+		return true;
+	}
+	impl.rewrite_value(instruction, count_id);
 	return true;
 }
 
@@ -1991,7 +2107,7 @@ bool emit_get_sample_position(Converter::Impl &impl, const llvm::CallInst *instr
 {
 	auto &builder = impl.builder();
 
-	spv::Id sample_count_id;
+	spv::Id raw_sample_count_id;
 	if (image)
 	{
 		spv::Id image_id = impl.get_id_for_value(instruction->getOperand(1));
@@ -1999,11 +2115,30 @@ bool emit_get_sample_position(Converter::Impl &impl, const llvm::CallInst *instr
 		auto *query_samples_op = impl.allocate(spv::OpImageQuerySamples, builder.makeUintType(32));
 		query_samples_op->add_id(image_id);
 		impl.add(query_samples_op);
-		sample_count_id = query_samples_op->id;
+		raw_sample_count_id = query_samples_op->id;
 	}
 	else
 	{
-		sample_count_id = build_rasterizer_sample_count(impl);
+		raw_sample_count_id = build_rasterizer_sample_count(impl);
+	}
+
+	spv::Id sample_count_id = raw_sample_count_id;
+	spv::Id not_center_id = 0;
+	if (impl.options.sample_count_center_pattern_bit)
+	{
+		auto *masked_op = impl.allocate(spv::OpBitwiseAnd, builder.makeUintType(32));
+		masked_op->add_ids({ raw_sample_count_id, builder.makeUintConstant(0xffffu) });
+		impl.add(masked_op);
+		sample_count_id = masked_op->id;
+
+		auto *center_bit_op = impl.allocate(spv::OpBitwiseAnd, builder.makeUintType(32));
+		center_bit_op->add_ids({ raw_sample_count_id, builder.makeUintConstant(0x10000u) });
+		impl.add(center_bit_op);
+
+		auto *is_not_center_op = impl.allocate(spv::OpIEqual, builder.makeBoolType());
+		is_not_center_op->add_ids({ center_bit_op->id, builder.makeUintConstant(0) });
+		impl.add(is_not_center_op);
+		not_center_id = is_not_center_op->id;
 	}
 
 	spv::Id sample_index_id = impl.get_id_for_value(instruction->getOperand(image ? 2 : 1));
@@ -2035,8 +2170,17 @@ bool emit_get_sample_position(Converter::Impl &impl, const llvm::CallInst *instr
 	cmp_op->add_ids({ cmp0_op->id, cmp1_op->id });
 	impl.add(cmp_op);
 
+	spv::Id use_lut_id = cmp_op->id;
+	if (not_center_id)
+	{
+		auto *cmp_center_op = impl.allocate(spv::OpLogicalAnd, builder.makeBoolType());
+		cmp_center_op->add_ids({ use_lut_id, not_center_id });
+		impl.add(cmp_center_op);
+		use_lut_id = cmp_center_op->id;
+	}
+
 	auto *final_lut_index_op = impl.allocate(spv::OpSelect, builder.makeUintType(32));
-	final_lut_index_op->add_ids({ cmp_op->id, lut_offset_op->id, builder.makeUintConstant(0) });
+	final_lut_index_op->add_ids({ use_lut_id, lut_offset_op->id, builder.makeUintConstant(0) });
 	impl.add(final_lut_index_op);
 
 	spv::Id vec2_type = builder.makeVectorType(builder.makeFloatType(32), 2);

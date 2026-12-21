@@ -1,0 +1,240 @@
+#version 460
+#extension GL_ARB_sparse_texture2 : require
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct SparseTexel
+{
+    uint _m0;
+    uvec4 _m1;
+};
+
+struct _38
+{
+    uint _m0;
+    uint _m1;
+    uint _m2;
+    uint _m3;
+    uint _m4;
+};
+
+uint _40;
+
+layout(set = 0, binding = 0) uniform usamplerBuffer _8;
+layout(set = 0, binding = 0, r32ui) uniform uimageBuffer _11;
+
+uint ByteAddressMask(uint index, uint stride)
+{
+    return index & (4294967295u / stride);
+}
+
+void main()
+{
+    uint _127;
+    uvec4 _128;
+    _127 = sparseTexelFetchARB(_8, int(ByteAddressMask(gl_GlobalInvocationID.x, 4u)), _128);
+    SparseTexel _35 = SparseTexel(_127, _128);
+    _38 _39 = _38(_35._m1.x, _40, _40, _40, _35._m0);
+    uint _48 = ByteAddressMask(gl_GlobalInvocationID.x * 2u, 4u);
+    uint _129;
+    uvec4 _130;
+    _129 = sparseTexelFetchARB(_8, int(_48), _130);
+    SparseTexel _49 = SparseTexel(_129, _130);
+    _38 _56 = _38(_49._m1.x, texelFetch(_8, int(_48 + 1u)).x, _40, _40, _49._m0);
+    uint _131;
+    uvec4 _132;
+    _131 = sparseImageLoadARB(_11, int(ByteAddressMask(gl_GlobalInvocationID.x, 4u)), _132);
+    SparseTexel _62 = SparseTexel(_131, _132);
+    _38 _65 = _38(_62._m1.x, _40, _40, _40, _62._m0);
+    uint _70 = ByteAddressMask(gl_GlobalInvocationID.x * 2u, 4u);
+    uint _133;
+    uvec4 _134;
+    _133 = sparseImageLoadARB(_11, int(_70), _134);
+    SparseTexel _71 = SparseTexel(_133, _134);
+    uvec4 _74 = imageLoad(_11, int(_70 + 1u));
+    _38 _77 = _38(_71._m1.x, _74.x, _40, _40, _71._m0);
+    uint _86 = gl_GlobalInvocationID.x * 40u;
+    imageStore(_11, int(ByteAddressMask(gl_GlobalInvocationID.x * 10u, 4u)), uvec4(_39._m0));
+    uint _95 = ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 1u, 4u);
+    imageStore(_11, int(_95), uvec4(_56._m0));
+    imageStore(_11, int(_95 + 1u), uvec4(_56._m1));
+    imageStore(_11, int(ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 3u, 4u)), uvec4(_65._m0));
+    uint _109 = ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 4u, 4u);
+    imageStore(_11, int(_109), uvec4(_77._m0));
+    imageStore(_11, int(_109 + 1u), uvec4(_77._m1));
+    uint _118 = ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 6u, 4u);
+    imageStore(_11, int(_118), uvec4(uint(sparseTexelsResidentARB(int(_39._m4)))));
+    imageStore(_11, int(_118 + 1u), uvec4(uint(sparseTexelsResidentARB(int(_56._m4)))));
+    imageStore(_11, int(_118 + 2u), uvec4(uint(sparseTexelsResidentARB(int(_65._m4)))));
+    imageStore(_11, int(_118 + 3u), uvec4(uint(sparseTexelsResidentARB(int(_77._m4)))));
+}
+
+
+#if 0
+// SPIR-V disassembly
+; SPIR-V
+; Version: 1.6
+; Generator: Unknown(30017); 21022
+; Bound: 127
+; Schema: 0
+OpCapability Shader
+OpCapability SparseResidency
+OpCapability SampledBuffer
+OpCapability ImageBuffer
+OpCapability VulkanMemoryModel
+OpMemoryModel Logical Vulkan
+OpEntryPoint GLCompute %3 "main" %8 %11 %16
+OpExecutionMode %3 LocalSize 64 1 1
+OpName %3 "main"
+OpName %26 "ByteAddressMask"
+OpName %24 "index"
+OpName %25 "stride"
+OpName %34 "SparseTexel"
+OpName %38 ""
+OpDecorate %8 DescriptorSet 0
+OpDecorate %8 Binding 0
+OpDecorate %11 DescriptorSet 0
+OpDecorate %11 Binding 0
+OpDecorate %16 BuiltIn GlobalInvocationId
+%1 = OpTypeVoid
+%2 = OpTypeFunction %1
+%5 = OpTypeInt 32 0
+%6 = OpTypeImage %5 Buffer 0 0 0 1 Unknown
+%7 = OpTypePointer UniformConstant %6
+%8 = OpVariable %7 UniformConstant
+%9 = OpTypeImage %5 Buffer 0 0 0 2 R32ui
+%10 = OpTypePointer UniformConstant %9
+%11 = OpVariable %10 UniformConstant
+%14 = OpTypeVector %5 3
+%15 = OpTypePointer Input %14
+%16 = OpVariable %15 Input
+%17 = OpTypePointer Input %5
+%19 = OpConstant %5 0
+%22 = OpConstant %5 2
+%23 = OpTypeFunction %5 %5 %5
+%29 = OpConstant %5 4294967295
+%32 = OpConstant %5 4
+%33 = OpTypeVector %5 4
+%34 = OpTypeStruct %5 %33
+%38 = OpTypeStruct %5 %5 %5 %5 %5
+%40 = OpUndef %5
+%43 = OpTypeBool
+%46 = OpConstant %5 3
+%54 = OpConstant %5 1
+%87 = OpConstant %5 40
+%89 = OpConstant %5 10
+%100 = OpConstant %5 12
+%106 = OpConstant %5 16
+%114 = OpConstant %5 24
+%117 = OpConstant %5 6
+%3 = OpFunction %1 None %2
+%4 = OpLabel
+OpBranch %126
+%126 = OpLabel
+%12 = OpLoad %9 %11
+%13 = OpLoad %6 %8
+%18 = OpAccessChain %17 %16 %19
+%20 = OpLoad %5 %18
+%21 = OpShiftLeftLogical %5 %20 %22
+%31 = OpFunctionCall %5 %26 %20 %32
+%35 = OpImageSparseFetch %34 %13 %31
+%36 = OpCompositeExtract %5 %35 0
+%37 = OpCompositeExtract %5 %35 1 0
+%39 = OpCompositeConstruct %38 %37 %40 %40 %40 %36
+%41 = OpCompositeExtract %5 %39 0
+%42 = OpCompositeExtract %5 %39 4
+%44 = OpImageSparseTexelsResident %43 %42
+%45 = OpShiftLeftLogical %5 %20 %46
+%47 = OpIMul %5 %20 %22
+%48 = OpFunctionCall %5 %26 %47 %32
+%49 = OpImageSparseFetch %34 %13 %48
+%50 = OpCompositeExtract %5 %49 0
+%51 = OpCompositeExtract %5 %49 1 0
+%53 = OpIAdd %5 %48 %54
+%52 = OpImageFetch %33 %13 %53
+%55 = OpCompositeExtract %5 %52 0
+%56 = OpCompositeConstruct %38 %51 %55 %40 %40 %50
+%57 = OpCompositeExtract %5 %56 0
+%58 = OpCompositeExtract %5 %56 1
+%59 = OpCompositeExtract %5 %56 4
+%60 = OpImageSparseTexelsResident %43 %59
+%61 = OpFunctionCall %5 %26 %20 %32
+%62 = OpImageSparseRead %34 %12 %61 NonPrivateTexel
+%63 = OpCompositeExtract %5 %62 0
+%64 = OpCompositeExtract %5 %62 1 0
+%65 = OpCompositeConstruct %38 %64 %40 %40 %40 %63
+%66 = OpCompositeExtract %5 %65 0
+%67 = OpCompositeExtract %5 %65 4
+%68 = OpImageSparseTexelsResident %43 %67
+%69 = OpIMul %5 %20 %22
+%70 = OpFunctionCall %5 %26 %69 %32
+%71 = OpImageSparseRead %34 %12 %70 NonPrivateTexel
+%72 = OpCompositeExtract %5 %71 0
+%73 = OpCompositeExtract %5 %71 1 0
+%75 = OpIAdd %5 %70 %54
+%74 = OpImageRead %33 %12 %75 NonPrivateTexel
+%76 = OpCompositeExtract %5 %74 0
+%77 = OpCompositeConstruct %38 %73 %76 %40 %40 %72
+%78 = OpCompositeExtract %5 %77 0
+%79 = OpCompositeExtract %5 %77 1
+%80 = OpCompositeExtract %5 %77 4
+%81 = OpImageSparseTexelsResident %43 %80
+%82 = OpSelect %5 %44 %54 %19
+%83 = OpSelect %5 %60 %54 %19
+%84 = OpSelect %5 %68 %54 %19
+%85 = OpSelect %5 %81 %54 %19
+%86 = OpIMul %5 %20 %87
+%88 = OpIMul %5 %20 %89
+%90 = OpFunctionCall %5 %26 %88 %32
+%91 = OpCompositeConstruct %33 %41 %41 %41 %41
+OpImageWrite %12 %90 %91 NonPrivateTexel
+%92 = OpBitwiseOr %5 %86 %32
+%93 = OpIMul %5 %20 %89
+%94 = OpIAdd %5 %93 %54
+%95 = OpFunctionCall %5 %26 %94 %32
+%96 = OpCompositeConstruct %33 %57 %57 %57 %57
+OpImageWrite %12 %95 %96 NonPrivateTexel
+%97 = OpCompositeConstruct %33 %58 %58 %58 %58
+%98 = OpIAdd %5 %95 %54
+OpImageWrite %12 %98 %97 NonPrivateTexel
+%99 = OpIAdd %5 %86 %100
+%101 = OpIMul %5 %20 %89
+%102 = OpIAdd %5 %101 %46
+%103 = OpFunctionCall %5 %26 %102 %32
+%104 = OpCompositeConstruct %33 %66 %66 %66 %66
+OpImageWrite %12 %103 %104 NonPrivateTexel
+%105 = OpIAdd %5 %86 %106
+%107 = OpIMul %5 %20 %89
+%108 = OpIAdd %5 %107 %32
+%109 = OpFunctionCall %5 %26 %108 %32
+%110 = OpCompositeConstruct %33 %78 %78 %78 %78
+OpImageWrite %12 %109 %110 NonPrivateTexel
+%111 = OpCompositeConstruct %33 %79 %79 %79 %79
+%112 = OpIAdd %5 %109 %54
+OpImageWrite %12 %112 %111 NonPrivateTexel
+%113 = OpIAdd %5 %86 %114
+%115 = OpIMul %5 %20 %89
+%116 = OpIAdd %5 %115 %117
+%118 = OpFunctionCall %5 %26 %116 %32
+%119 = OpCompositeConstruct %33 %82 %82 %82 %82
+OpImageWrite %12 %118 %119 NonPrivateTexel
+%120 = OpCompositeConstruct %33 %83 %83 %83 %83
+%121 = OpIAdd %5 %118 %54
+OpImageWrite %12 %121 %120 NonPrivateTexel
+%122 = OpCompositeConstruct %33 %84 %84 %84 %84
+%123 = OpIAdd %5 %118 %22
+OpImageWrite %12 %123 %122 NonPrivateTexel
+%124 = OpCompositeConstruct %33 %85 %85 %85 %85
+%125 = OpIAdd %5 %118 %46
+OpImageWrite %12 %125 %124 NonPrivateTexel
+OpReturn
+OpFunctionEnd
+%26 = OpFunction %5 None %23
+%24 = OpFunctionParameter %5
+%25 = OpFunctionParameter %5
+%27 = OpLabel
+%28 = OpUDiv %5 %29 %25
+%30 = OpBitwiseAnd %5 %24 %28
+OpReturnValue %30
+OpFunctionEnd
+#endif

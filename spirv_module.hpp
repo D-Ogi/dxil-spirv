@@ -36,10 +36,11 @@ class Function;
 class Builder;
 class Instruction;
 
-static constexpr spv::Op PseudoOpReturnCond = spv::Op(0x100000);
-static constexpr spv::Op PseudoOpInstrumentExternallyVisibleStore = spv::Op(0x100001);
-static constexpr spv::Op PseudoOpMaskedLoad = spv::Op(0x100002);
-static constexpr spv::Op PseudoOpMaskedStore = spv::Op(0x100003);
+static constexpr Op PseudoOpReturnCond = Op(0x100000);
+static constexpr Op PseudoOpInstrumentExternallyVisibleStore = Op(0x100001);
+static constexpr Op PseudoOpMaskedLoad = Op(0x100002);
+static constexpr Op PseudoOpMaskedStore = Op(0x100003);
+static constexpr Op PseudoOpMaskedCopyMemory = Op(0x100004);
 } // namespace spv
 
 namespace dxil_spv
@@ -125,7 +126,6 @@ public:
 	spv::Instruction *get_entry_point();
 	spv::Function *get_entry_function();
 
-	void enable_shader_discard(bool support_demote);
 	void enable_min16float_min_spec_simulation(bool enable_simulation);
 	spv::Id get_builtin_shader_input(spv::BuiltIn builtin);
 	spv::Id get_builtin_shader_output(spv::BuiltIn builtin);

@@ -45,6 +45,15 @@ struct ConvertedFunction
 		CFGNode *entry;
 		spv::Function *func;
 		bool is_structured;
+
+		struct
+		{
+			bool flatten_subgroup_shuffles;
+			bool fixup_loop_header_undef_phis;
+			bool stage_io_analysis;
+			bool rov_analysis;
+			bool rewrite_auto_group_shared_barrier;
+		} fixup_passes;
 	};
 	Function entry = {};
 	Vector<Function> leaf_functions;
@@ -127,6 +136,7 @@ struct VulkanBinding
 	} bindless;
 
 	VulkanDescriptorType descriptor_type;
+	bool force_scalar_alignment;
 };
 
 struct D3DUAVBinding
@@ -279,10 +289,18 @@ enum class Option : uint32_t
 	FloatControls2 = 54,
 	ShaderAbort = 55,
 	ConservativeSSBOVectorization = 56,
-	ViewInstancingDrawLoop = 57,
-	SSBORobustnessSizeAlignment = 58,
-	SSBOExactSizeMetadata = 59,
-	ViewInstancingDynamicData = 60,
+	// 57 is removed.
+	CooperativeMatrixMaintenance1Support = 58,
+	ViewInstancingDrawLoop = 59,
+	SSBORobustnessSizeAlignment = 60,
+	SSBOExactSizeMetadata = 61,
+	ViewInstancingDynamicData = 62,
+	GSPatchRing = 63,
+	SampleCountCenterPatternBit = 64,
+	MirrorPositionOutputLocation = 65,
+	DebugBreakBehavior = 66,
+	LinearAlgebraSupport = 67,
+	Bfloat16Support = 68,
 	Count
 };
 
@@ -811,7 +829,8 @@ enum class ShaderQuirk : uint32_t
 	ClampWaveSizeToThreadGroup32,
     NonSemanticSignalConcurrentWorkgroup,
 	ForceNonUniform,
-	ForceDenormPreserveFP16Conversions
+	ForceDenormPreserveFP16Conversions,
+	LegacyMemoryModelCoherentImages
 };
 
 struct OptionShaderQuirk : OptionBase
@@ -982,6 +1001,92 @@ struct OptionConservativeSSBOVectorization : OptionBase
 	bool enabled = false;
 };
 
+struct OptionCooperativeMatrixMaintenance1Support : OptionBase
+{
+	OptionCooperativeMatrixMaintenance1Support()
+		: OptionBase(Option::CooperativeMatrixMaintenance1Support)
+	{
+	}
+
+	bool reductions = false;
+	bool conversions = false;
+	bool per_element_operations = false;
+	bool get_coordinate = false;
+};
+
+struct OptionGSPatchRing : OptionBase
+{
+	OptionGSPatchRing()
+	    : OptionBase(Option::GSPatchRing)
+	{
+	}
+
+	uint32_t va_lo_spec_id = 1020;
+	uint32_t va_hi_spec_id = 1021;
+	uint32_t stride_dwords_spec_id = 1022;
+};
+
+struct OptionSampleCountCenterPatternBit : OptionBase
+{
+	OptionSampleCountCenterPatternBit()
+	    : OptionBase(Option::SampleCountCenterPatternBit)
+	{
+	}
+
+	bool enabled = false;
+};
+
+struct OptionMirrorPositionOutputLocation : OptionBase
+{
+	OptionMirrorPositionOutputLocation()
+	    : OptionBase(Option::MirrorPositionOutputLocation)
+	{
+	}
+
+	bool enabled = false;
+};
+
+enum class DebugBreakBehavior : uint32_t
+{
+	Default = 0,
+	AlwaysBreak = 1,
+	ForceNop = 2
+};
+
+struct OptionDebugBreakBehavior : OptionBase
+{
+	OptionDebugBreakBehavior()
+	    : OptionBase(Option::DebugBreakBehavior)
+	{
+	}
+
+	DebugBreakBehavior behavior = DebugBreakBehavior::Default;
+};
+
+// Shader model 6.10 Linear Algebra. With this option off the translator refuses the opcode range, which is what
+// it did before the translator existed, so a module that uses it fails in the same way as before.
+struct OptionLinearAlgebraSupport : OptionBase
+{
+	OptionLinearAlgebraSupport()
+	    : OptionBase(Option::LinearAlgebraSupport)
+	{
+	}
+
+	bool enabled = false;
+};
+
+// VK_KHR_shader_bfloat16. The Linear Algebra matrix of BFLOAT16 components needs it, and the type and its dot
+// product stand on their own, so this is an option of its own and not a part of the one above.
+struct OptionBfloat16Support : OptionBase
+{
+	OptionBfloat16Support()
+	    : OptionBase(Option::Bfloat16Support)
+	{
+	}
+
+	bool enabled = false;
+};
+
 struct DescriptorTableEntry
 {
 	ResourceClass type;
@@ -1087,12 +1192,21 @@ enum class MetaDescriptorKind
 	ReadonlySSBO
 };
 
+struct ExternalFunction
+{
+	const LLVMBCParser *bitcode_parser;
+	String defined_name;
+	String exported_mangled_name;
+	String exported_plain_name;
+};
+
 class Converter
 {
 public:
 	Converter(LLVMBCParser &bitcode_parser, LLVMBCParser *bitcode_reflection_parser, SPIRVModule &module);
 	~Converter();
 	ConvertedFunction convert_entry_point();
+	ConvertedFunction::Function create_rov_main_wrapper(CFGNodePool &pool);
 	void set_resource_remapping_interface(ResourceRemappingInterface *iface);
 
 	static ShaderStage get_shader_stage(const LLVMBCParser &bitcode_parser, const char *entry = nullptr);
@@ -1102,8 +1216,12 @@ public:
 	                              const char *entry = nullptr);
 
 	static Vector<String> get_entry_points(const LLVMBCParser &parser);
+	static Vector<String> get_defined_functions(const LLVMBCParser &parser);
 	static bool entry_point_matches(const String &mangled, const char *user);
+	static bool has_function(const LLVMBCParser &parser, const char *entry);
+	static bool entry_has_external_calls(const LLVMBCParser &parser, const char *entry);
 	void set_entry_point(const char *entry);
+	void add_external_function(const ExternalFunction &func);
 	const String &get_compiled_entry_point() const;
 
 	void add_option(const OptionBase &cap);
@@ -1133,14 +1251,19 @@ public:
 	void add_non_semantic_debug_info(const NonSemanticDebugInfo &info);
 
 	void set_patch_location_offset(uint32_t offset);
+	void set_can_feed_rasterizer(bool enable);
 
 	// After compilation, query CS workgroup size.
 	void get_workgroup_dimensions(uint32_t &x, uint32_t &y, uint32_t &z) const;
 	// After compilation, query expected patch size.
 	uint32_t get_patch_vertex_count() const;
+	// After compilation, query InputPatch<N> control point count for GS (1..32, 0 otherwise).
+	uint32_t get_gs_input_patch_control_points() const;
 	uint32_t get_patch_location_offset() const;
 	// If any of these are non-zero, a CS may have to be compiled for a specific wave size.
 	void get_compute_wave_size_range(uint32_t &min, uint32_t &max, uint32_t &preferred) const;
+	// After compilation, query declared GroupSharedLimit in bytes (0 if omitted).
+	uint32_t get_group_shared_limit_bytes() const;
 	// If non-zero, similar to required, but can be ignored. Used as a workaround hint or performance hint.
 	uint32_t get_compute_heuristic_min_wave_size() const;
 	uint32_t get_compute_heuristic_max_wave_size() const;

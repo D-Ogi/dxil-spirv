@@ -54,52 +54,29 @@ bool emit_fmad_instruction(Converter::Impl &impl, const llvm::CallInst *instruct
 
 	bool is_precise = instruction->hasMetadata("dx.precise") || impl.options.force_precise;
 
-	if (!impl.options.quirks.precise_fma && is_precise)
-	{
-		// DXIL docs says to split the expression explicitly.
-		// HLSL docs says it just has to be invariant.
-		// These conflict since we could have used NoContract FMA instead,
-		// but at least Big Navi splits fmac into mul + add when doing nocontract fma(), so ...
-		spv::Id type_id = impl.get_type_id(instruction->getType());
-		Operation *mul_op = impl.allocate(spv::OpFMul, type_id);
-		mul_op->add_id(impl.get_id_for_value(instruction->getOperand(1)));
-		mul_op->add_id(impl.get_id_for_value(instruction->getOperand(2)));
-		impl.add(mul_op);
-		add_nocontract_decoration(impl, mul_op->id);
+	// DXIL docs say that we're supposed to not fuse, but that's a lie.
+	// Just fuse. This matches NVIDIA behavior and is more correct overall.
 
-		impl.decorate_relaxed_precision(instruction->getType(), mul_op->id, false);
+	if (!impl.glsl_std450_ext)
+		impl.glsl_std450_ext = builder.import("GLSL.std.450");
 
-		Operation *add_op = impl.allocate(spv::OpFAdd, instruction);
-		add_op->add_id(mul_op->id);
-		add_op->add_id(impl.get_id_for_value(instruction->getOperand(3)));
-		impl.add(add_op);
-		add_nocontract_decoration(impl, add_op->id);
+	Operation *op = impl.allocate(spv::OpExtInst, instruction);
+	op->add_id(impl.glsl_std450_ext);
+	op->add_literal(GLSLstd450Fma);
+	for (unsigned i = 1; i < 4; i++)
+		op->add_id(impl.get_id_for_value(instruction->getOperand(i)));
+	impl.add(op);
 
-		result_id = add_op->id;
-	}
-	else
-	{
-		if (!impl.glsl_std450_ext)
-			impl.glsl_std450_ext = builder.import("GLSL.std.450");
+	if (is_precise)
+		add_nocontract_decoration(impl, op->id);
 
-		Operation *op = impl.allocate(spv::OpExtInst, instruction);
-		op->add_id(impl.glsl_std450_ext);
-		op->add_literal(GLSLstd450Fma);
-		for (unsigned i = 1; i < 4; i++)
-			op->add_id(impl.get_id_for_value(instruction->getOperand(i)));
-		impl.add(op);
-
-		if (is_precise)
-			add_nocontract_decoration(impl, op->id);
-
-		result_id = op->id;
-	}
+	result_id = op->id;
 
 	impl.decorate_relaxed_precision(instruction->getType(), result_id, false);
 	return true;
 }
 
-bool emit_isnormal_instruction(Converter::Impl &impl, const LLVMBC::CallInst *instruction)
+bool emit_isnormal_instruction(Converter::Impl &impl, const llvm::CallInst *instruction)
 {
 	auto &builder = impl.builder();
 	auto bool_type = builder.makeBoolType();
@@ -205,7 +182,7 @@ bool emit_isfinite_instruction(Converter::Impl &impl, const llvm::CallInst *inst
 
 static bool is_legacy_shader_model(Converter::Impl &impl)
 {
-	auto &module = impl.bitcode_parser.get_module();
+	auto &module = impl.get_current_module();
 	uint32_t sm_major = 0, sm_minor = 0;
 	Converter::Impl::get_shader_model(module, nullptr, &sm_major, &sm_minor);
 	return sm_major * 100 + sm_minor < 609;
@@ -487,6 +464,14 @@ static bool emit_dxil_peephole_iabs(GLSLstd450 opcode, Converter::Impl &impl, co
 	return false;
 }
 
+static bool type_may_require_precise(const llvm::Type *type)
+{
+	type = type->getScalarType();
+	return type->getTypeID() == llvm::Type::TypeID::HalfTyID ||
+		   type->getTypeID() == llvm::Type::TypeID::FloatTyID ||
+		   type->getTypeID() == llvm::Type::TypeID::DoubleTyID;
+}
+
 bool emit_dxil_std450_binary_instruction(GLSLstd450 opcode, Converter::Impl &impl, const llvm::CallInst *instruction)
 {
 	auto &builder = impl.builder();
@@ -496,6 +481,9 @@ bool emit_dxil_std450_binary_instruction(GLSLstd450 opcode, Converter::Impl &imp
 	if (emit_dxil_peephole_iabs(opcode, impl, instruction))
 		return true;
 
+	bool is_precise = type_may_require_precise(instruction->getType()) &&
+					  (instruction->hasMetadata("dx.precise") || impl.options.force_precise);
+
 	Operation *op = impl.allocate(spv::OpExtInst, instruction);
 	op->add_id(impl.glsl_std450_ext);
 	op->add_literal(opcode);
@@ -504,16 +492,20 @@ bool emit_dxil_std450_binary_instruction(GLSLstd450 opcode, Converter::Impl &imp
 
 	impl.add(op);
 	impl.decorate_relaxed_precision(instruction->getType(), op->id, false);
+
+	if (is_precise)
+		add_nocontract_decoration(impl, op->id);
+
 	return true;
 }
 
-bool emit_dxil_wide_arith_instruction(spv::Op opcode, Converter::Impl &impl, const llvm::CallInst *instruction,
-                                      bool spirv_semantics)
+bool emit_dxil_wide_arith_instruction_mul(spv::Op opcode, Converter::Impl &impl, const llvm::CallInst *instruction,
+                                          bool spirv_semantics)
 {
 	auto &builder = impl.builder();
 	spv::Id u32_type = builder.makeUintType(32);
 
-	if ((opcode == spv::OpSMulExtended || opcode == spv::OpUMulExtended) && !spirv_semantics)
+	if (!spirv_semantics)
 	{
 		// Demote to plain multiply.
 		auto composite_itr = impl.llvm_composite_meta.find(instruction);
@@ -566,19 +558,83 @@ bool emit_dxil_wide_arith_instruction(spv::Op opcode, Converter::Impl &impl, con
 	return true;
 }
 
-bool emit_dxbc_udiv_instruction(Converter::Impl &impl, const llvm::CallInst *instruction)
+bool emit_dxil_wide_arith_instruction_add(spv::Op opcode, Converter::Impl &impl, const llvm::CallInst *instruction,
+                                          bool spirv_semantics)
 {
 	auto &builder = impl.builder();
+	spv::Id u32_type = builder.makeUintType(32);
+
+	spv::Id type_id;
+
+	if (spirv_semantics)
+	{
+		type_id = impl.get_type_id(llvm::cast<llvm::VectorType>(instruction->getType())->getElementType());
+		type_id = impl.get_struct_type({ type_id, type_id }, 0, "WideArithResult");
+	}
+	else
+	{
+		type_id = builder.makeUintType(32);
+		type_id = impl.get_struct_type({ type_id, type_id }, 0, "WideArithResult");
+	}
+
+	Operation *add_op = impl.allocate(opcode, type_id);
+	add_op->add_id(impl.get_id_for_value(instruction->getOperand(1)));
+	add_op->add_id(impl.get_id_for_value(instruction->getOperand(2)));
+	impl.add(add_op);
+
+	if (spirv_semantics)
+	{
+		spv::Id extracted_values[2];
+		for (uint32_t i = 0; i < 2; i++)
+		{
+			auto *ext_op = impl.allocate(spv::OpCompositeExtract, u32_type);
+			ext_op->add_id(add_op->id);
+			ext_op->add_literal(i);
+			impl.add(ext_op);
+			extracted_values[i] = ext_op->id;
+		}
+
+		spv::Id result = impl.build_vector(u32_type, extracted_values, 2);
+		impl.rewrite_value(instruction, result);
+	}
+	else
+	{
+		auto *ext_lo = impl.allocate(spv::OpCompositeExtract, u32_type);
+		ext_lo->add_id(add_op->id);
+		ext_lo->add_literal(0);
+		impl.add(ext_lo);
+
+		auto *ext_carry = impl.allocate(spv::OpCompositeExtract, u32_type);
+		ext_carry->add_id(add_op->id);
+		ext_carry->add_literal(1);
+		impl.add(ext_carry);
+
+		auto *carry_bit = impl.allocate(spv::OpINotEqual, builder.makeBoolType());
+		carry_bit->add_id(ext_carry->id);
+		carry_bit->add_id(builder.makeUintConstant(0));
+		impl.add(carry_bit);
+
+		auto *construct = impl.allocate(spv::OpCompositeConstruct, instruction);
+		construct->add_id(ext_lo->id);
+		construct->add_id(carry_bit->id);
+		impl.add(construct);
+	}
+
+	return true;
+}
+
+bool emit_dxbc_udiv_instruction(Converter::Impl &impl, const llvm::CallInst *instruction)
+{
 	spv::Id id0 = impl.get_id_for_value(instruction->getOperand(1));
 	spv::Id id1 = impl.get_id_for_value(instruction->getOperand(2));
 
-	// The call returns %dx.types.twoi32 (quotient, remainder); the helpers divide the operand type.
-	spv::Id type_id = impl.get_type_id(instruction->getOperand(1)->getType());
-	spv::Id quot_id = impl.spirv_module.get_helper_call_id(HelperCall::UDiv, type_id);
-	spv::Id rem_id = impl.spirv_module.get_helper_call_id(HelperCall::UMod, type_id);
+	spv::Id arg_type_id = impl.get_type_id(instruction->getOperand(1)->getType());
 
-	auto *quot = impl.allocate(spv::OpFunctionCall, type_id);
-	auto *rem = impl.allocate(spv::OpFunctionCall, type_id);
+	spv::Id quot_id = impl.spirv_module.get_helper_call_id(HelperCall::UDiv, arg_type_id);
+	spv::Id rem_id = impl.spirv_module.get_helper_call_id(HelperCall::UMod, arg_type_id);
+
+	auto *quot = impl.allocate(spv::OpFunctionCall, arg_type_id);
+	auto *rem = impl.allocate(spv::OpFunctionCall, arg_type_id);
 
 	quot->add_id(quot_id);
 	quot->add_id(id0);
@@ -590,8 +646,11 @@ bool emit_dxbc_udiv_instruction(Converter::Impl &impl, const llvm::CallInst *ins
 	rem->add_id(id1);
 	impl.add(rem);
 
-	spv::Id elems[2] = { quot->id, rem->id };
-	impl.rewrite_value(instruction, impl.build_vector(builder.makeUintType(32), elems, 2));
+	// Result can be either a vector or a struct
+	auto *construct = impl.allocate(spv::OpCompositeConstruct, instruction);
+	construct->add_id(quot->id);
+	construct->add_id(rem->id);
+	impl.add(construct);
 	return true;
 }
 
@@ -600,6 +659,11 @@ bool emit_dxil_std450_trinary_instruction(GLSLstd450 opcode, Converter::Impl &im
 	auto &builder = impl.builder();
 	if (!impl.glsl_std450_ext)
 		impl.glsl_std450_ext = builder.import("GLSL.std.450");
+
+	// DXIL::Op::Fma (SM 5.0 dfma) must always remain a single-rounding fused multiply-add.
+	bool is_precise = opcode == GLSLstd450Fma ||
+	                  (type_may_require_precise(instruction->getType()) &&
+	                   (instruction->hasMetadata("dx.precise") || impl.options.force_precise));
 
 	Operation *op = impl.allocate(spv::OpExtInst, instruction);
 	op->add_id(impl.glsl_std450_ext);
@@ -610,6 +674,10 @@ bool emit_dxil_std450_trinary_instruction(GLSLstd450 opcode, Converter::Impl &im
 
 	impl.add(op);
 	impl.decorate_relaxed_precision(instruction->getType(), op->id, false);
+
+	if (is_precise)
+		add_nocontract_decoration(impl, op->id);
+
 	return true;
 }
 
@@ -1016,6 +1084,19 @@ bool emit_split_double_instruction(Converter::Impl &impl, const llvm::CallInst *
 	op->add_id(impl.glsl_std450_ext);
 	op->add_literal(GLSLstd450UnpackDouble2x32);
 	op->add_id(impl.get_id_for_value(instruction->getOperand(1)));
+	impl.add(op);
+	return true;
+}
+
+bool emit_cycle_counter_legacy_instruction(Converter::Impl &impl, const llvm::CallInst *instruction)
+{
+	auto &builder = impl.builder();
+	builder.addExtension("SPV_KHR_shader_clock");
+	builder.addCapability(spv::CapabilityShaderClockKHR);
+
+	Operation *op = impl.allocate(spv::OpReadClockKHR, instruction,
+	                              builder.makeVectorType(builder.makeUintType(32), 2));
+	op->add_id(builder.makeUintConstant(spv::ScopeSubgroup));
 	impl.add(op);
 	return true;
 }
@@ -1618,14 +1699,27 @@ bool emit_legacy_double_conv_instruction(spv::Op opcode, Converter::Impl &impl, 
 	if (opcode != spv::OpFConvert)
 	{
 		auto &builder = impl.builder();
+		spv::Id f64_type = builder.makeFloatType(64);
 		// Clamp to target range.
 		if (!impl.glsl_std450_ext)
 			impl.glsl_std450_ext = builder.import("GLSL.std.450");
 
-		auto *clamp_op = impl.allocate(spv::OpExtInst, builder.makeFloatType(64));
+		// D3D11/DXIL dtoi/dtou saturates NaN to 0; GLSLstd450NClamp(NaN, min, max) returns min.
+		auto *is_ordered_op = impl.allocate(spv::OpFOrdEqual, builder.makeBoolType());
+		is_ordered_op->add_id(input_value);
+		is_ordered_op->add_id(input_value);
+		impl.add(is_ordered_op);
+
+		auto *sanitized_op = impl.allocate(spv::OpSelect, f64_type);
+		sanitized_op->add_id(is_ordered_op->id);
+		sanitized_op->add_id(input_value);
+		sanitized_op->add_id(builder.makeDoubleConstant(0.0));
+		impl.add(sanitized_op);
+
+		auto *clamp_op = impl.allocate(spv::OpExtInst, f64_type);
 		clamp_op->add_id(impl.glsl_std450_ext);
 		clamp_op->add_literal(GLSLstd450NClamp);
-		clamp_op->add_id(input_value);
+		clamp_op->add_id(sanitized_op->id);
 		clamp_op->add_id(builder.makeDoubleConstant(opcode == spv::OpConvertFToU ? 0.0 : double(INT32_MIN)));
 		clamp_op->add_id(builder.makeDoubleConstant(opcode == spv::OpConvertFToU ? double(UINT32_MAX) : double(INT32_MAX)));
 

@@ -36,8 +36,6 @@ dxil_spirv_src = [
   'third_party/bc-decoder/llvm_decoder.cpp',
 
   # glslang-spirv-builder
-  'third_party/glslang-spirv/Logger.cpp',
-  'third_party/glslang-spirv/InReadableOrder.cpp',
   'third_party/glslang-spirv/SpvBuilder.cpp',
 
   # llvm-bc
@@ -61,6 +59,10 @@ dxil_spirv_src = [
 
   'dxil_converter.cpp',
   'cfg_structurizer.cpp',
+  'cfg_structurizer_debug.cpp',
+  'cfg_structurizer_operations.cpp',
+  'cfg_structurizer_passes.cpp',
+  'cfg_structurizer_traversal.cpp',
   'node_pool.cpp',
   'node.cpp',
   'dxil_parser.cpp',
@@ -73,6 +75,7 @@ dxil_spirv_src = [
   'opcodes/dxil/dxil_arithmetic.cpp',
   'opcodes/dxil/dxil_pixel_ops.cpp',
   'opcodes/dxil/dxil_geometry.cpp',
+  'opcodes/dxil/dxil_linalg.cpp',
   'opcodes/dxil/dxil_tessellation.cpp',
   'opcodes/dxil/dxil_waveops.cpp',
   'opcodes/dxil/dxil_sampling.cpp',
@@ -122,3 +125,65 @@ dxil_spirv_lib = static_library('dxil-spirv', dxil_spirv_src,
 dxil_spirv_dep = declare_dependency(
   include_directories : include_directories('.'),
   link_with           : [ dxil_spirv_lib ])
+
+if not meson.is_subproject()
+  external_function_link_test = executable('external_function_link_test',
+    'tests/external_function_link_test.cpp',
+    dependencies : [ dxil_spirv_dep ],
+    override_options : [ 'cpp_std=' + dxil_spirv_cpp_std ])
+  test('external-function-link', external_function_link_test, timeout : 60)
+
+  wave_active_all_equal_test = executable('wave_active_all_equal_test',
+    'tests/wave_active_all_equal_test.cpp',
+    include_directories : [ dxil_spirv_include_dirs ],
+    dependencies : [ dxil_spirv_dep ],
+    override_options : [ 'cpp_std=' + dxil_spirv_cpp_std ])
+  test('wave-active-all-equal', wave_active_all_equal_test, timeout : 60)
+
+  dxbc_subroutine_depth_test = executable('dxbc_subroutine_depth_test',
+    'tests/dxbc_subroutine_depth_test.cpp',
+    include_directories : [ dxil_spirv_include_dirs ],
+    dependencies : [ dxil_spirv_dep ],
+    override_options : [ 'cpp_std=' + dxil_spirv_cpp_std ])
+  test('dxbc-subroutine-depth', dxbc_subroutine_depth_test, timeout : 60)
+
+  view_instancing_patch_mesh_test = executable('view_instancing_patch_mesh_test',
+    'tests/view_instancing_patch_mesh_test.cpp',
+    include_directories : [ dxil_spirv_include_dirs ],
+    dependencies : [ dxil_spirv_dep ],
+    override_options : [ 'cpp_std=' + dxil_spirv_cpp_std ])
+  test('view-instancing-patch-mesh', view_instancing_patch_mesh_test, timeout : 60)
+
+  sm610_baseline_test = executable('sm610_baseline_test',
+    'tests/sm610_baseline_test.cpp',
+    include_directories : [ dxil_spirv_include_dirs ],
+    dependencies : [ dxil_spirv_dep ],
+    override_options : [ 'cpp_std=' + dxil_spirv_cpp_std ])
+  test('sm610-baseline', sm610_baseline_test, timeout : 60)
+
+  sm610_linalg_test = executable('sm610_linalg_test',
+    'tests/sm610_linalg_test.cpp',
+    include_directories : [ dxil_spirv_include_dirs ],
+    dependencies : [ dxil_spirv_dep ],
+    override_options : [ 'cpp_std=' + dxil_spirv_cpp_std ])
+  test('sm610-linalg', sm610_linalg_test, timeout : 60)
+
+  coopmat_scope_test = executable('coopmat_scope_test',
+    'tests/coopmat_scope_test.cpp',
+    include_directories : [ dxil_spirv_include_dirs ],
+    dependencies : [ dxil_spirv_dep ],
+    override_options : [ 'cpp_std=' + dxil_spirv_cpp_std ])
+  test('coopmat-scope', coopmat_scope_test, timeout : 60)
+
+  if add_languages('c', required : false)
+    dxil_spirv_c_compiler = meson.get_compiler('c')
+    sm610_c_api_args = dxil_spirv_c_compiler.get_supported_arguments([
+      '/W4', '/WX', '-Wall', '-Wextra', '-Werror'
+    ])
+    sm610_c_api_test = executable('sm610_c_api_test',
+      'tests/sm610_c_api_test.c',
+      c_args : sm610_c_api_args,
+      dependencies : [ dxil_spirv_dep ])
+    test('sm610-c-api', sm610_c_api_test, timeout : 60)
+  endif
+endif

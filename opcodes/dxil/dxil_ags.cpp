@@ -27,6 +27,7 @@
 #include "spirv_module.hpp"
 #include "opcodes/converter_impl.hpp"
 #include "dxil_common.hpp"
+#include "dxil_coopmat.hpp"
 #include "dxil_sampling.hpp"
 #include "dxil_buffer.hpp"
 #include "logging.hpp"
@@ -121,7 +122,7 @@ static bool emit_magic_ags_atomic_u64(Converter::Impl &impl, spv::Id image_id,
 	return true;
 }
 
-static spv::Id make_fp8_type(Converter::Impl &impl, bool load_store)
+spv::Id make_fp8_type(Converter::Impl &impl, bool load_store)
 {
 	if (impl.options.wmma_fp8)
 		return impl.builder().makeFloatType(8, spv::FPEncodingFloat8E4M3EXT);
@@ -363,7 +364,7 @@ static spv::Id emit_coopmat_transfer(Converter::Impl &impl, spv::Id v, uint32_t 
 	return call->id;
 }
 
-static spv::Id emit_coopmat_broken_saturation_fixup(Converter::Impl &impl, spv::Id v, spv::Id type_id)
+spv::Id emit_coopmat_broken_saturation_fixup(Converter::Impl &impl, spv::Id v, spv::Id type_id)
 {
 	spv::Id call_id = impl.spirv_module.get_helper_call_id(HelperCall::CoopMatSaturationFixup, type_id);
 
@@ -382,7 +383,7 @@ static spv::Id emit_coopmat_broken_saturation_fixup(Converter::Impl &impl, spv::
 	return call->id;
 }
 
-static spv::Id emit_coopmat_saturate_fp8(Converter::Impl &impl, spv::Id v, spv::Id type_id)
+spv::Id emit_coopmat_saturate_fp8(Converter::Impl &impl, spv::Id v, spv::Id type_id)
 {
 	spv::Id call_id = impl.spirv_module.get_helper_call_id(HelperCall::CoopMatSaturateFP8, type_id);
 
@@ -407,7 +408,9 @@ static spv::Id emit_coopmat_transpose_with_convert(
 	auto &builder = impl.builder();
 
 	bool can_convert_use;
-	if (GlobalConfiguration::get().wmma_conv_hack || GlobalConfiguration::get().wmma_rdna3_workaround)
+	if (impl.options.coopmat1.conversions ||
+	    GlobalConfiguration::get().wmma_conv_hack ||
+	    GlobalConfiguration::get().wmma_rdna3_workaround)
 	{
 		// Go out of spec if we explicitly enable that.
 		can_convert_use = get_matrix_type(input_imm) != get_matrix_type(output_imm);
@@ -418,7 +421,7 @@ static spv::Id emit_coopmat_transpose_with_convert(
 		                  get_matrix_type(output_imm) != AmdExtD3DShaderIntrinsicsWaveMatrixType_Accumulator;
 	}
 
-	if (impl.options.nv_cooperative_matrix2_conversions && can_convert_use)
+	if ((impl.options.coopmat1.conversions || impl.options.nv_cooperative_matrix2_conversions) && can_convert_use)
 	{
 		// We can only go from accumulator to non-accumulator in this path.
 		// NV extension allows us to convert between matrix types without extra fuzz.
@@ -489,13 +492,25 @@ static spv::Id emit_coopmat_transpose_with_convert(
 
 			opcode = spv::OpFConvert;
 		}
+		else if (impl.options.coopmat1.conversions)
+		{
+			opcode = spv::OpCooperativeMatrixConvertUseEXT;
+		}
 		else
 		{
 			opcode = spv::OpCooperativeMatrixConvertNV;
 		}
 
-		builder.addExtension("SPV_NV_cooperative_matrix2");
-		builder.addCapability(spv::CapabilityCooperativeMatrixConversionsNV);
+		if (impl.options.coopmat1.conversions)
+		{
+			builder.addExtension("SPV_EXT_cooperative_matrix_maintenance1");
+			builder.addCapability(spv::CapabilityCooperativeMatrixConversionsEXT);
+		}
+		else
+		{
+			builder.addExtension("SPV_NV_cooperative_matrix2");
+			builder.addCapability(spv::CapabilityCooperativeMatrixConversionsNV);
+		}
 
 		auto *conv = impl.allocate(opcode, build_coopmat_type(impl, output_imm, false));
 		conv->add_id(v);
@@ -1890,7 +1905,7 @@ static bool emit_wmma_store(Converter::Impl &impl)
 	return true;
 }
 
-static void emit_subgroup_barrier(Converter::Impl &impl)
+void emit_subgroup_barrier(Converter::Impl &impl)
 {
 	auto &builder = impl.builder();
 	auto *barrier = impl.allocate(spv::OpControlBarrier);

@@ -2,7 +2,7 @@ SPIR-V:
 ; SPIR-V
 ; Version: 1.6
 ; Generator: Unknown(30017); 21022
-; Bound: 43
+; Bound: 41
 ; Schema: 0
                OpCapability Shader
                OpCapability SignedZeroInfNanPreserve
@@ -39,17 +39,17 @@ SPIR-V:
                  OpBranch %39
 
          %39 = OpLabel
-         %20 =   OpFunctionCall %v4float %_ %float_0_200000003 %float_0_5 %float_1 %float_0_800000012
-         %25 =   OpCompositeExtract %float %20 0
+         %24 =   OpFunctionCall %v4float %_ %float_0_200000003 %float_0_5 %float_1 %float_0_800000012
+         %25 =   OpCompositeExtract %float %24 0
          %27 =   OpAccessChain %_ptr_Output_float %SV_TARGET %uint_0
                  OpStore %27 %25
-         %30 =   OpCompositeExtract %float %20 1
+         %30 =   OpCompositeExtract %float %24 1
          %31 =   OpAccessChain %_ptr_Output_float %SV_TARGET %uint_1
                  OpStore %31 %30
-         %33 =   OpCompositeExtract %float %20 2
+         %33 =   OpCompositeExtract %float %24 2
          %34 =   OpAccessChain %_ptr_Output_float %SV_TARGET %uint_2
                  OpStore %34 %33
-         %36 =   OpCompositeExtract %float %20 3
+         %36 =   OpCompositeExtract %float %24 3
          %37 =   OpAccessChain %_ptr_Output_float %SV_TARGET %uint_3
                  OpStore %37 %36
                  OpReturn
@@ -61,9 +61,9 @@ SPIR-V:
          %13 = OpFunctionParameter %float
 
          %15 = OpLabel
-                 OpBranch %41
+                 OpBranch %40
 
-         %41 = OpLabel
+         %40 = OpLabel
          %16 =   OpFMul %float %10 %13
          %17 =   OpFMul %float %11 %13
          %18 =   OpFMul %float %12 %13

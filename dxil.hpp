@@ -229,6 +229,13 @@ enum class ResourceKind : uint8_t
 	FeedbackTexture2DArray
 };
 
+// A tbuffer (TextureBuffer<T>) is a buffer SRV that the shader reads with BufferLoad, one 16-byte row
+// per index. The converter handles it as a typed buffer, so the other resource code needs no TBuffer case.
+static inline ResourceKind normalize_resource_kind(ResourceKind kind)
+{
+	return kind == ResourceKind::TBuffer ? ResourceKind::TypedBuffer : kind;
+}
+
 enum class Op : unsigned
 {
 	// Input output
@@ -544,9 +551,49 @@ enum class Op : unsigned
 	VectorReduceAnd = 309,
 	VectorReduceOr = 310,
 	FDot = 311,
+	GetGroupWaveIndex = 312,
+	GetGroupWaveCount = 313,
+	ClusterID = 314,
+	RayQuery_CandidateClusterID = 315,
+	RayQuery_CommittedClusterID = 316,
+	HitObject_ClusterID = 317,
+	TriangleObjectPosition = 318,
+	RayQuery_CandidateTriangleObjectPosition = 319,
+	RayQuery_CommittedTriangleObjectPosition = 320,
+	HitObject_TriangleObjectPosition = 321,
+	LinAlgMatrixMultiplyAccumulate = 322,
+	LinAlgFillMatrix = 323,
+	LinAlgCopyConvertMatrix = 324,
+	LinAlgMatrixLoadFromDescriptor = 325,
+	LinAlgMatrixLoadFromMemory = 326,
+	LinAlgMatrixLength = 327,
+	LinAlgMatrixGetCoordinate = 328,
+	LinAlgMatrixGetElement = 329,
+	LinAlgMatrixSetElement = 330,
+	LinAlgMatrixStoreToDescriptor = 331,
+	LinAlgMatrixStoreToMemory = 332,
+	LinAlgMatrixQueryAccumulatorLayout = 333,
+	LinAlgMatrixMultiply = 334,
+	LinAlgMatrixAccumulate = 335,
+	LinAlgMatVecMul = 336,
+	LinAlgMatVecMulAdd = 337,
+	LinAlgMatrixAccumulateToDescriptor = 338,
+	LinAlgMatrixAccumulateToMemory = 339,
+	LinAlgMatrixOuterProduct = 340,
+	LinAlgConvert = 341,
+	LinAlgVectorAccumulateToDescriptor = 342,
+	DebugBreak = 343,
+	IsDebuggingEnabled = 344,
 
-	// Internal extensions for where there is impedance mismatch
-	ExtendedDeriv,
+	// The first DXIL opcode beyond DXIL 1.10 (Shader Model 6.10).
+	DxilOpCount,
+
+	// Internal extensions for where there is impedance mismatch.
+	// Only the DXBC front-end emits these opcodes. They must not be in the range of real DXIL opcodes,
+	// because new shader models add DXIL opcodes after the last one, and DXC uses 0x80000000 and up for
+	// experimental operations.
+	ExtendedBase = 0x40000000,
+	ExtendedDeriv = ExtendedBase,
 	ExtendedCalculateLOD,
 	ExtendedGetDimensions,
 	ExtendedFClamp,
@@ -569,9 +616,24 @@ enum class Op : unsigned
 	ExtendedSpirvLoadInput,
 	ExtendedSpirvControlPointCountIn,
 	ExtendedPow,
+	ExtendedEnd,
 
-	Count
+	// Not an opcode. Used as a "no opcode" value.
+	Count = ExtendedEnd
 };
+
+// Tables that are indexed by opcode keep the DXIL opcodes first, then the internal opcodes.
+constexpr unsigned OpLutSize = unsigned(Op::DxilOpCount) + (unsigned(Op::ExtendedEnd) - unsigned(Op::ExtendedBase));
+
+// Gives the table index of an opcode, or -1 if the opcode is not a known DXIL or internal opcode.
+static inline int op_lut_index(uint32_t opcode)
+{
+	if (opcode < uint32_t(Op::DxilOpCount))
+		return int(opcode);
+	if (opcode >= uint32_t(Op::ExtendedBase) && opcode < uint32_t(Op::ExtendedEnd))
+		return int(unsigned(Op::DxilOpCount) + (opcode - uint32_t(Op::ExtendedBase)));
+	return -1;
+}
 
 enum class AtomicBinOp : uint8_t
 {
@@ -618,7 +680,8 @@ enum class ShaderPropertyTag : uint8_t
 	NodeInputs = 20,
 	NodeOutputs = 21,
 	NodeMaxDispatchGrid = 22,
-	RangedWaveSize = 23
+	RangedWaveSize = 23,
+	GroupSharedLimit = 24
 };
 
 enum class GSStageOutTags : uint32_t
@@ -638,7 +701,11 @@ enum BarrierModeBits : uint8_t
 enum class AddressSpace : uint8_t
 {
 	Thread = 0,
+	DeviceMemory = 1, // Never seen before
+	CBuffer = 2, // Never seen before
 	GroupShared = 3,
+	Generic = 4, // Never seen before
+	ImmediateCBuffer = 5, // Seen once in a dxbc2dxil module
 	PhysicalNodeIO = 6,
 	Invalid
 };
@@ -650,8 +717,51 @@ enum class InputPrimitive : uint8_t
 	Line = 2,
 	Triangle = 3,
 	LineWithAdjacency = 6,
-	TriangleWithAdjaceny = 7
+	TriangleWithAdjaceny = 7,
+	ControlPointPatch1 = 8,
+	ControlPointPatch2 = 9,
+	ControlPointPatch3 = 10,
+	ControlPointPatch4 = 11,
+	ControlPointPatch5 = 12,
+	ControlPointPatch6 = 13,
+	ControlPointPatch7 = 14,
+	ControlPointPatch8 = 15,
+	ControlPointPatch9 = 16,
+	ControlPointPatch10 = 17,
+	ControlPointPatch11 = 18,
+	ControlPointPatch12 = 19,
+	ControlPointPatch13 = 20,
+	ControlPointPatch14 = 21,
+	ControlPointPatch15 = 22,
+	ControlPointPatch16 = 23,
+	ControlPointPatch17 = 24,
+	ControlPointPatch18 = 25,
+	ControlPointPatch19 = 26,
+	ControlPointPatch20 = 27,
+	ControlPointPatch21 = 28,
+	ControlPointPatch22 = 29,
+	ControlPointPatch23 = 30,
+	ControlPointPatch24 = 31,
+	ControlPointPatch25 = 32,
+	ControlPointPatch26 = 33,
+	ControlPointPatch27 = 34,
+	ControlPointPatch28 = 35,
+	ControlPointPatch29 = 36,
+	ControlPointPatch30 = 37,
+	ControlPointPatch31 = 38,
+	ControlPointPatch32 = 39
 };
+
+static inline unsigned input_primitive_patch_control_points(InputPrimitive prim)
+{
+	unsigned raw = static_cast<unsigned>(prim);
+	if (raw >= static_cast<unsigned>(InputPrimitive::ControlPointPatch1) &&
+	    raw <= static_cast<unsigned>(InputPrimitive::ControlPointPatch32))
+	{
+		return raw - static_cast<unsigned>(InputPrimitive::ControlPointPatch1) + 1;
+	}
+	return 0;
+}
 
 enum class PrimitiveTopology : uint8_t
 {
@@ -702,6 +812,8 @@ enum ShaderFlag
 	ShaderFlagAllResourcesBound = 1 << 8,
 	ShaderFlagNativeLowPrecision = 1 << 23
 };
+
+constexpr uint64_t ShaderFeatureInfo_LinearAlgebra = 0x200000000ULL;
 
 enum class WaveOpKind : uint8_t
 {
@@ -839,5 +951,17 @@ enum RayQueryFlags
 enum
 {
 	MaxLongVectorComponents = 1024
+};
+
+// The extended properties of a resource are a list of (tag, value) pairs.
+// A tag can be absent and the pairs need not start with a given tag,
+// e.g. a RWByteAddressBuffer used with 64-bit atomics carries only { Atomic64Use, 1 }.
+enum ResourceTag : uint32_t
+{
+	TypedBufferElementTypeTag = 0,
+	StructuredBufferElementStrideTag = 1,
+	SamplerFeedbackKindTag = 2,
+	Atomic64UseTag = 3,
+	ReorderCoherentTag = 4
 };
 } // namespace DXIL

@@ -63,17 +63,18 @@ void main()
 ; SPIR-V
 ; Version: 1.6
 ; Generator: Unknown(30017); 21022
-; Bound: 120
+; Bound: 119
 ; Schema: 0
 OpCapability Shader
 OpCapability Float16
 OpCapability Float64
 OpCapability DerivativeControl
 OpCapability DenormPreserve
+OpCapability VulkanMemoryModel
 OpCapability ComputeDerivativeGroupLinearKHR
 OpExtension "SPV_KHR_compute_shader_derivatives"
 OpExtension "SPV_KHR_float_controls"
-OpMemoryModel Logical GLSL450
+OpMemoryModel Logical Vulkan
 OpEntryPoint GLCompute %3 "main" %10 %14 %17
 OpExecutionMode %3 DerivativeGroupLinearKHR
 OpExecutionMode %3 LocalSize 4 1 1
@@ -117,19 +118,19 @@ OpDecorate %17 BuiltIn GlobalInvocationId
 %25 = OpTypeFloat 32
 %26 = OpTypeVector %25 4
 %28 = OpTypeVector %25 2
+%30 = OpUndef %26
 %37 = OpConstant %5 1
 %45 = OpTypeFloat 16
 %49 = OpTypeVector %45 3
+%51 = OpUndef %49
 %54 = OpTypeVector %25 3
 %72 = OpConstant %25 0
 %77 = OpConstant %5 2
 %86 = OpTypeFloat 64
 %91 = OpTypeVector %86 4
+%93 = OpUndef %91
 %3 = OpFunction %1 None %2
 %4 = OpLabel
-%30 = OpUndef %26
-%51 = OpUndef %49
-%93 = OpUndef %91
 OpBranch %118
 %118 = OpLabel
 %19 = OpAccessChain %18 %17 %20
@@ -143,7 +144,7 @@ OpBranch %118
 %33 = OpVectorShuffle %26 %31 %32 0 1 2 3
 %34 = OpBitcast %6 %33
 %35 = OpAccessChain %22 %14 %20 %21
-OpStore %35 %34
+OpStore %35 %34 NonPrivatePointer
 %36 = OpIAdd %5 %21 %37
 %38 = OpIAdd %5 %21 %37
 %39 = OpAccessChain %22 %10 %20 %38
@@ -178,7 +179,7 @@ OpStore %35 %34
 %73 = OpIAdd %5 %21 %37
 %74 = OpBitcast %6 %71
 %75 = OpAccessChain %22 %14 %20 %73
-OpStore %75 %74
+OpStore %75 %74 NonPrivatePointer
 %76 = OpIAdd %5 %21 %77
 %78 = OpIAdd %5 %21 %77
 %79 = OpAccessChain %22 %10 %20 %78
@@ -217,7 +218,7 @@ OpStore %75 %74
 %115 = OpIAdd %5 %21 %77
 %116 = OpBitcast %6 %114
 %117 = OpAccessChain %22 %14 %20 %115
-OpStore %117 %116
+OpStore %117 %116 NonPrivatePointer
 OpReturn
 OpFunctionEnd
 #endif

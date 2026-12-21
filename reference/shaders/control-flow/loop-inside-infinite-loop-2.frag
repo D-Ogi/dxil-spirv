@@ -7,151 +7,154 @@ layout(location = 0) out vec4 SV_Target;
 
 void main()
 {
+    uint _68;
+    uint _69;
+    uint _70;
     uint _71;
-    uint _72;
-    uint _73;
-    uint _74;
     if (V.x < 10u)
     {
-        uint _36;
-        _36 = V.x;
-        bool _41;
+        uint _58;
+        _58 = V.x;
+        bool _62;
         for (;;)
         {
-            uint _40 = imageAtomicAdd(_8, int(0u), _36);
-            _41 = V.y == 0u;
-            if (!_41)
+            uint _61 = imageAtomicAdd(_8, int(0u), _58);
+            _62 = V.y == 0u;
+            if (!_62)
             {
-                uint _50 = _36 & 3u;
-                bool ladder_phi_16;
-                uint _54 = _50;
-                uint _55 = 0u;
+                uint _63 = _58 & 3u;
+                bool _103;
+                uint _64 = _63;
+                uint _65 = 0u;
+                bool _67;
                 for (;;)
                 {
-                    if (_54 == 0u)
+                    _67 = _64 == 0u;
+                    if (!_67)
                     {
-                        if (!((_36 & 7u) == 0u))
+                        _103 = true;
+                        break;
+                    }
+                    if ((_58 & 7u) == 0u)
+                    {
+                        uint _84 = imageAtomicAdd(_8, int(0u), _58);
+                        uint _66 = _65 + 1u;
+                        if (_66 < V.y)
                         {
-                            ladder_phi_16 = false;
-                            break;
-                        }
-                        uint _69 = imageAtomicAdd(_8, int(0u), _36);
-                        uint _56 = _55 + 1u;
-                        if (_56 < V.y)
-                        {
-                            _54 = 0u;
-                            _55 = _56;
+                            _64 = 0u;
+                            _65 = _66;
                             continue;
                         }
                         else
                         {
-                            ladder_phi_16 = false;
+                            _103 = false;
                             break;
                         }
                     }
                     else
                     {
-                        ladder_phi_16 = true;
+                        _103 = false;
                         break;
                     }
                 }
-                if (ladder_phi_16)
+                if (_103)
                 {
                     break;
                 }
             }
-            uint _49 = imageAtomicAdd(_8, int(0u), _36);
-            _36++;
+            uint _87 = imageAtomicAdd(_8, int(0u), _58);
+            _58++;
             continue;
         }
-        _71 = _36;
-        _72 = V.y;
-        _73 = V.z;
-        _74 = V.w;
+        _68 = _58;
+        _69 = V.y;
+        _70 = V.z;
+        _71 = V.w;
     }
     else
     {
         uint _34 = ~V.y;
-        uint _42;
-        _42 = ~V.x;
-        bool _46;
+        uint _36;
+        _36 = ~V.x;
+        bool _42;
         for (;;)
         {
-            uint _45 = imageAtomicAdd(_8, int(0u), _42);
-            _46 = V.y == 4294967295u;
-            if (!_46)
+            uint _40 = imageAtomicAdd(_8, int(0u), _36);
+            _42 = V.y == 4294967295u;
+            if (!_42)
             {
-                uint _53 = _42 & 3u;
-                bool ladder_phi_19;
-                uint _58 = _53;
-                uint _59 = 0u;
+                uint _44 = _36 & 3u;
+                bool _105;
+                uint _45 = _44;
+                uint _46 = 0u;
+                bool _48;
                 for (;;)
                 {
-                    if (_58 == 0u)
+                    _48 = _45 == 0u;
+                    if (!_48)
                     {
-                        if (!((_42 & 7u) == 0u))
+                        _105 = true;
+                        break;
+                    }
+                    if ((_36 & 7u) == 0u)
+                    {
+                        uint _54 = imageAtomicAdd(_8, int(0u), _36);
+                        uint _47 = _46 + 1u;
+                        if (_47 < _34)
                         {
-                            ladder_phi_19 = false;
-                            break;
-                        }
-                        uint _85 = imageAtomicAdd(_8, int(0u), _42);
-                        uint _60 = _59 + 1u;
-                        if (_60 < _34)
-                        {
-                            _58 = 0u;
-                            _59 = _60;
+                            _45 = 0u;
+                            _46 = _47;
                             continue;
                         }
                         else
                         {
-                            ladder_phi_19 = false;
+                            _105 = false;
                             break;
                         }
                     }
                     else
                     {
-                        ladder_phi_19 = true;
+                        _105 = false;
                         break;
                     }
                 }
-                if (ladder_phi_19)
+                if (_105)
                 {
                     break;
                 }
             }
-            uint _52 = imageAtomicAdd(_8, int(0u), _42);
-            _42++;
+            uint _57 = imageAtomicAdd(_8, int(0u), _36);
+            _36++;
             continue;
         }
-        _71 = _42;
-        _72 = _34;
-        _73 = ~V.z;
-        _74 = ~V.w;
+        _68 = _36;
+        _69 = _34;
+        _70 = ~V.z;
+        _71 = ~V.w;
     }
-    SV_Target.x = float(_71);
-    SV_Target.y = float(_72);
-    SV_Target.z = float(_73);
-    SV_Target.w = float(_74);
+    SV_Target.x = float(_68);
+    SV_Target.y = float(_69);
+    SV_Target.z = float(_70);
+    SV_Target.w = float(_71);
 }
 
 
 #if 0
 // SPIR-V disassembly
 ; SPIR-V
-; Version: 1.3
+; Version: 1.6
 ; Generator: Unknown(30017); 21022
-; Bound: 120
+; Bound: 143
 ; Schema: 0
 OpCapability Shader
 OpCapability ImageBuffer
-OpMemoryModel Logical GLSL450
-OpEntryPoint Fragment %3 "main" %11 %15
+OpCapability VulkanMemoryModel
+OpMemoryModel Logical Vulkan
+OpEntryPoint Fragment %3 "main" %8 %11 %15
 OpExecutionMode %3 OriginUpperLeft
 OpName %3 "main"
 OpName %11 "V"
 OpName %15 "SV_Target"
-OpName %87 "ladder_phi_16"
-OpName %90 "ladder_phi_19"
 OpDecorate %8 DescriptorSet 0
 OpDecorate %8 Binding 0
 OpDecorate %11 Flat
@@ -178,15 +181,18 @@ OpDecorate %15 Location 0
 %30 = OpTypeBool
 %32 = OpConstant %5 10
 %38 = OpTypePointer Image %5
-%47 = OpConstant %5 4294967295
-%63 = OpConstant %5 7
-%79 = OpTypePointer Output %12
-%88 = OpConstantFalse %30
-%89 = OpConstantTrue %30
+%41 = OpConstant %5 5
+%43 = OpConstant %5 4294967295
+%51 = OpConstant %5 7
+%76 = OpTypePointer Output %12
+%88 = OpTypePointer Function %5
+%99 = OpTypePointer Function %30
+%101 = OpConstantTrue %30
+%102 = OpConstantFalse %30
 %3 = OpFunction %1 None %2
 %4 = OpLabel
-OpBranch %91
-%91 = OpLabel
+OpBranch %106
+%106 = OpLabel
 %16 = OpLoad %6 %8
 %18 = OpAccessChain %17 %11 %19
 %20 = OpLoad %5 %18
@@ -197,127 +203,147 @@ OpBranch %91
 %27 = OpAccessChain %17 %11 %28
 %29 = OpLoad %5 %27
 %31 = OpULessThan %30 %20 %32
-OpSelectionMerge %115 None
-OpBranchConditional %31 %105 %92
-%105 = OpLabel
-OpBranch %106
-%106 = OpLabel
-%36 = OpPhi %5 %20 %105 %37 %118
-%39 = OpImageTexelPointer %38 %8 %19 %19
-%40 = OpAtomicIAdd %5 %39 %22 %19 %36
-%41 = OpIEqual %30 %23 %19
-OpLoopMerge %114 %118 None
-OpBranch %107
+OpSelectionMerge %137 None
+OpBranchConditional %31 %123 %107
 %107 = OpLabel
-OpSelectionMerge %117 None
-OpBranchConditional %41 %117 %108
-%108 = OpLabel
-%50 = OpBitwiseAnd %5 %36 %28
-OpBranch %109
-%109 = OpLabel
-%54 = OpPhi %5 %50 %108 %19 %112
-%55 = OpPhi %5 %19 %108 %56 %112
-%57 = OpIEqual %30 %54 %19
-OpLoopMerge %113 %112 None
-OpBranchConditional %57 %110 %113
-%110 = OpLabel
-%62 = OpBitwiseAnd %5 %36 %63
-%64 = OpIEqual %30 %62 %19
-OpSelectionMerge %111 None
-OpBranchConditional %64 %111 %113
-%111 = OpLabel
-OpBranch %112
-%112 = OpLabel
-%68 = OpImageTexelPointer %38 %8 %19 %19
-%69 = OpAtomicIAdd %5 %68 %22 %19 %36
-%56 = OpIAdd %5 %55 %22
-%70 = OpULessThan %30 %56 %23
-OpBranchConditional %70 %109 %113
-%113 = OpLabel
-%87 = OpPhi %30 %88 %110 %88 %112 %89 %109
-OpSelectionMerge %116 None
-OpBranchConditional %87 %114 %116
-%116 = OpLabel
-OpBranch %117
-%117 = OpLabel
-OpBranch %118
-%118 = OpLabel
-%48 = OpImageTexelPointer %38 %8 %19 %19
-%49 = OpAtomicIAdd %5 %48 %22 %19 %36
-%37 = OpIAdd %5 %36 %22
-OpBranch %106
-%114 = OpLabel
-OpBranch %115
-%92 = OpLabel
 %33 = OpNot %5 %20
 %34 = OpNot %5 %23
 %35 = OpNot %5 %26
-OpBranch %93
-%93 = OpLabel
-%42 = OpPhi %5 %33 %92 %43 %104
-%44 = OpImageTexelPointer %38 %8 %19 %19
-%45 = OpAtomicIAdd %5 %44 %22 %19 %42
-%46 = OpIEqual %30 %23 %47
-OpLoopMerge %101 %104 None
-OpBranch %94
-%94 = OpLabel
-OpSelectionMerge %103 None
-OpBranchConditional %46 %103 %95
-%95 = OpLabel
-%53 = OpBitwiseAnd %5 %42 %28
-OpBranch %96
-%96 = OpLabel
-%58 = OpPhi %5 %53 %95 %19 %99
-%59 = OpPhi %5 %19 %95 %60 %99
-%61 = OpIEqual %30 %58 %19
-OpLoopMerge %100 %99 None
-OpBranchConditional %61 %97 %100
-%97 = OpLabel
-%65 = OpBitwiseAnd %5 %42 %63
-%66 = OpIEqual %30 %65 %19
-OpSelectionMerge %98 None
-OpBranchConditional %66 %98 %100
-%98 = OpLabel
-OpBranch %99
-%99 = OpLabel
-%84 = OpImageTexelPointer %38 %8 %19 %19
-%85 = OpAtomicIAdd %5 %84 %22 %19 %42
-%60 = OpIAdd %5 %59 %22
-%86 = OpULessThan %30 %60 %34
-OpBranchConditional %86 %96 %100
-%100 = OpLabel
-%90 = OpPhi %30 %88 %97 %88 %99 %89 %96
-OpSelectionMerge %102 None
-OpBranchConditional %90 %101 %102
-%102 = OpLabel
-OpBranch %103
-%103 = OpLabel
-OpBranch %104
-%104 = OpLabel
-%51 = OpImageTexelPointer %38 %8 %19 %19
-%52 = OpAtomicIAdd %5 %51 %22 %19 %42
-%43 = OpIAdd %5 %42 %22
-OpBranch %93
-%101 = OpLabel
-%67 = OpNot %5 %29
-OpBranch %115
+OpBranch %108
+%108 = OpLabel
+%36 = OpPhi %5 %33 %107 %37 %122
+%39 = OpImageTexelPointer %38 %8 %19 %19
+%40 = OpAtomicIAdd %5 %39 %41 %19 %36
+%42 = OpIEqual %30 %23 %43
+OpLoopMerge %119 %122 None
+OpBranch %109
+%109 = OpLabel
+OpSelectionMerge %121 None
+OpBranchConditional %42 %121 %110
+%110 = OpLabel
+%44 = OpBitwiseAnd %5 %36 %28
+OpBranch %111
+%111 = OpLabel
+%45 = OpPhi %5 %44 %110 %19 %116
+%46 = OpPhi %5 %19 %110 %47 %116
+%48 = OpIEqual %30 %45 %19
+OpLoopMerge %117 %116 None
+OpBranch %112
+%112 = OpLabel
+OpSelectionMerge %114 None
+OpBranchConditional %48 %114 %113
+%113 = OpLabel
+OpBranch %117
+%114 = OpLabel
+%50 = OpBitwiseAnd %5 %36 %51
+%52 = OpIEqual %30 %50 %19
+OpSelectionMerge %141 None
+OpBranchConditional %52 %116 %115
+%141 = OpLabel
+OpUnreachable
 %115 = OpLabel
-%71 = OpPhi %5 %36 %114 %42 %101
-%72 = OpPhi %5 %23 %114 %34 %101
-%73 = OpPhi %5 %26 %114 %35 %101
-%74 = OpPhi %5 %29 %114 %67 %101
+OpBranch %117
+%116 = OpLabel
+%53 = OpImageTexelPointer %38 %8 %19 %19
+%54 = OpAtomicIAdd %5 %53 %41 %19 %36
+%47 = OpIAdd %5 %46 %22
+%55 = OpULessThan %30 %47 %34
+OpBranchConditional %55 %111 %117
+%117 = OpLabel
+%105 = OpPhi %30 %102 %116 %102 %115 %101 %113
+OpSelectionMerge %118 None
+OpBranchConditional %105 %119 %118
+%118 = OpLabel
+OpBranch %121
+%119 = OpLabel
+%49 = OpNot %5 %29
+OpBranch %120
+%120 = OpLabel
+OpBranch %137
+%121 = OpLabel
+OpBranch %122
+%122 = OpLabel
+%56 = OpImageTexelPointer %38 %8 %19 %19
+%57 = OpAtomicIAdd %5 %56 %41 %19 %36
+%37 = OpIAdd %5 %36 %22
+OpBranch %108
+%123 = OpLabel
+OpBranch %124
+%124 = OpLabel
+%58 = OpPhi %5 %20 %123 %59 %140
+%60 = OpImageTexelPointer %38 %8 %19 %19
+%61 = OpAtomicIAdd %5 %60 %41 %19 %58
+%62 = OpIEqual %30 %23 %19
+OpLoopMerge %135 %140 None
+OpBranch %125
+%125 = OpLabel
+OpSelectionMerge %139 None
+OpBranchConditional %62 %139 %126
+%126 = OpLabel
+%63 = OpBitwiseAnd %5 %58 %28
+OpBranch %127
+%127 = OpLabel
+%64 = OpPhi %5 %63 %126 %19 %132
+%65 = OpPhi %5 %19 %126 %66 %132
+%67 = OpIEqual %30 %64 %19
+OpLoopMerge %133 %132 None
+OpBranch %128
+%128 = OpLabel
+OpSelectionMerge %130 None
+OpBranchConditional %67 %130 %129
+%129 = OpLabel
+OpBranch %133
+%130 = OpLabel
+%81 = OpBitwiseAnd %5 %58 %51
+%82 = OpIEqual %30 %81 %19
+OpSelectionMerge %142 None
+OpBranchConditional %82 %132 %131
+%142 = OpLabel
+OpUnreachable
+%131 = OpLabel
+OpBranch %133
+%132 = OpLabel
+%83 = OpImageTexelPointer %38 %8 %19 %19
+%84 = OpAtomicIAdd %5 %83 %41 %19 %58
+%66 = OpIAdd %5 %65 %22
+%85 = OpULessThan %30 %66 %23
+OpBranchConditional %85 %127 %133
+%133 = OpLabel
+%103 = OpPhi %30 %102 %132 %102 %131 %101 %129
+OpSelectionMerge %134 None
+OpBranchConditional %103 %135 %134
+%134 = OpLabel
+OpBranch %139
+%135 = OpLabel
+OpBranch %136
+%136 = OpLabel
+OpBranch %137
+%137 = OpLabel
+%68 = OpPhi %5 %58 %136 %36 %120
+%69 = OpPhi %5 %23 %136 %34 %120
+%70 = OpPhi %5 %26 %136 %35 %120
+%71 = OpPhi %5 %29 %136 %49 %120
+OpBranch %138
+%138 = OpLabel
+%72 = OpConvertUToF %12 %68
+%73 = OpConvertUToF %12 %69
+%74 = OpConvertUToF %12 %70
 %75 = OpConvertUToF %12 %71
-%76 = OpConvertUToF %12 %72
-%77 = OpConvertUToF %12 %73
-%78 = OpConvertUToF %12 %74
-%80 = OpAccessChain %79 %15 %19
+%77 = OpAccessChain %76 %15 %19
+OpStore %77 %72
+%78 = OpAccessChain %76 %15 %22
+OpStore %78 %73
+%79 = OpAccessChain %76 %15 %25
+OpStore %79 %74
+%80 = OpAccessChain %76 %15 %28
 OpStore %80 %75
-%81 = OpAccessChain %79 %15 %22
-OpStore %81 %76
-%82 = OpAccessChain %79 %15 %25
-OpStore %82 %77
-%83 = OpAccessChain %79 %15 %28
-OpStore %83 %78
 OpReturn
+%139 = OpLabel
+OpBranch %140
+%140 = OpLabel
+%86 = OpImageTexelPointer %38 %8 %19 %19
+%87 = OpAtomicIAdd %5 %86 %41 %19 %58
+%59 = OpIAdd %5 %58 %22
+OpBranch %124
 OpFunctionEnd
 #endif

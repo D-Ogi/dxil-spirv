@@ -1,77 +1,100 @@
 #version 460
 layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
 
+uint _50;
+
 layout(set = 0, binding = 0, r32ui) uniform writeonly uimageBuffer _8;
 
 void main()
 {
-    uint _24;
+    bool _47;
+    uint _54;
     if ((gl_GlobalInvocationID.x & 1u) == 0u)
     {
-        _24 = 0u;
+        _54 = _50;
+        _47 = true;
     }
     else
     {
-        uint frontier_phi_3_2_ladder;
+        uint _53;
+        bool _58;
         if ((gl_GlobalInvocationID.x & 2u) == 0u)
         {
-            uint frontier_phi_3_2_ladder_4_ladder;
+            uint _52;
+            bool _57;
             if ((gl_GlobalInvocationID.x & 4u) == 0u)
             {
-                uint frontier_phi_3_2_ladder_4_ladder_6_ladder;
+                uint _51;
+                bool _56;
                 if ((gl_GlobalInvocationID.x & 8u) == 0u)
                 {
-                    uint frontier_phi_3_2_ladder_4_ladder_6_ladder_7_ladder;
+                    uint _49;
+                    bool _55;
                     if ((gl_GlobalInvocationID.x & 16u) == 0u)
                     {
-                        frontier_phi_3_2_ladder_4_ladder_6_ladder_7_ladder = 0u;
+                        _49 = _50;
+                        _55 = true;
                     }
                     else
                     {
-                        frontier_phi_3_2_ladder_4_ladder_6_ladder_7_ladder = 50u;
+                        _49 = 50u;
+                        _55 = false;
                     }
-                    frontier_phi_3_2_ladder_4_ladder_6_ladder = frontier_phi_3_2_ladder_4_ladder_6_ladder_7_ladder;
+                    _51 = _49;
+                    _56 = _55;
                 }
                 else
                 {
-                    frontier_phi_3_2_ladder_4_ladder_6_ladder = 40u;
+                    _51 = 40u;
+                    _56 = false;
                 }
-                frontier_phi_3_2_ladder_4_ladder = frontier_phi_3_2_ladder_4_ladder_6_ladder;
+                _52 = _51;
+                _57 = _56;
             }
             else
             {
-                frontier_phi_3_2_ladder_4_ladder = 30u;
+                _52 = 30u;
+                _57 = false;
             }
-            frontier_phi_3_2_ladder = frontier_phi_3_2_ladder_4_ladder;
+            _53 = _52;
+            _58 = _57;
         }
         else
         {
             imageStore(_8, int(2u), uvec4(20u));
-            frontier_phi_3_2_ladder = 60u;
+            _53 = 60u;
+            _58 = false;
         }
-        _24 = frontier_phi_3_2_ladder;
+        _54 = _53;
+        _47 = _58;
     }
-    imageStore(_8, int(0u), uvec4(_24));
+    uint _36;
+    if (_47)
+    {
+        _36 = 0u;
+    }
+    else
+    {
+        _36 = _54;
+    }
+    imageStore(_8, int(0u), uvec4(_36));
 }
 
 
 #if 0
 // SPIR-V disassembly
 ; SPIR-V
-; Version: 1.3
+; Version: 1.6
 ; Generator: Unknown(30017); 21022
-; Bound: 60
+; Bound: 79
 ; Schema: 0
 OpCapability Shader
 OpCapability ImageBuffer
-OpMemoryModel Logical GLSL450
-OpEntryPoint GLCompute %3 "main" %12
+OpCapability VulkanMemoryModel
+OpMemoryModel Logical Vulkan
+OpEntryPoint GLCompute %3 "main" %8 %12
 OpExecutionMode %3 LocalSize 1 1 1
 OpName %3 "main"
-OpName %42 "frontier_phi_3.2.ladder.4.ladder.6.ladder.7.ladder"
-OpName %43 "frontier_phi_3.2.ladder.4.ladder.6.ladder"
-OpName %44 "frontier_phi_3.2.ladder.4.ladder"
-OpName %45 "frontier_phi_3.2.ladder"
 OpDecorate %8 DescriptorSet 0
 OpDecorate %8 Binding 0
 OpDecorate %8 NonReadable
@@ -90,70 +113,96 @@ OpDecorate %12 BuiltIn GlobalInvocationId
 %18 = OpConstant %5 1
 %19 = OpTypeBool
 %22 = OpConstant %5 2
-%25 = OpConstant %5 60
-%26 = OpConstant %5 30
-%27 = OpConstant %5 40
-%28 = OpConstant %5 50
-%29 = OpTypeVector %5 4
-%32 = OpConstant %5 4
-%34 = OpConstant %5 20
-%37 = OpConstant %5 8
-%40 = OpConstant %5 16
+%24 = OpConstant %5 20
+%25 = OpTypeVector %5 4
+%28 = OpConstant %5 4
+%31 = OpConstant %5 8
+%34 = OpConstant %5 16
+%37 = OpConstant %5 60
+%38 = OpConstant %5 30
+%39 = OpConstant %5 40
+%40 = OpConstant %5 50
+%42 = OpTypePointer Function %5
+%44 = OpTypePointer Function %19
+%46 = OpConstantFalse %19
+%48 = OpConstantTrue %19
+%50 = OpUndef %5
 %3 = OpFunction %1 None %2
 %4 = OpLabel
-OpBranch %46
-%46 = OpLabel
+OpBranch %59
+%59 = OpLabel
 %9 = OpLoad %6 %8
 %14 = OpAccessChain %13 %12 %15
 %16 = OpLoad %5 %14
 %17 = OpBitwiseAnd %5 %16 %18
 %20 = OpIEqual %19 %17 %15
-OpSelectionMerge %58 None
-OpBranchConditional %20 %57 %47
-%57 = OpLabel
-OpBranch %58
-%47 = OpLabel
+OpSelectionMerge %74 None
+OpBranchConditional %20 %73 %60
+%60 = OpLabel
 %21 = OpBitwiseAnd %5 %16 %22
 %23 = OpIEqual %19 %21 %15
-OpSelectionMerge %56 None
-OpBranchConditional %23 %49 %48
-%49 = OpLabel
-%31 = OpBitwiseAnd %5 %16 %32
-%33 = OpIEqual %19 %31 %15
-OpSelectionMerge %55 None
-OpBranchConditional %33 %50 %55
-%50 = OpLabel
-%36 = OpBitwiseAnd %5 %16 %37
-%38 = OpIEqual %19 %36 %15
-OpSelectionMerge %54 None
-OpBranchConditional %38 %51 %54
-%51 = OpLabel
-%39 = OpBitwiseAnd %5 %16 %40
-%41 = OpIEqual %19 %39 %15
-OpSelectionMerge %53 None
-OpBranchConditional %41 %52 %53
-%52 = OpLabel
-OpBranch %53
-%53 = OpLabel
-%42 = OpPhi %5 %15 %52 %28 %51
-OpBranch %54
-%54 = OpLabel
-%43 = OpPhi %5 %27 %50 %42 %53
-OpBranch %55
-%55 = OpLabel
-%44 = OpPhi %5 %26 %49 %43 %54
-OpBranch %56
-%48 = OpLabel
-%35 = OpCompositeConstruct %29 %34 %34 %34 %34
-OpImageWrite %9 %22 %35
-OpBranch %56
-%56 = OpLabel
-%45 = OpPhi %5 %25 %48 %44 %55
-OpBranch %58
-%58 = OpLabel
-%24 = OpPhi %5 %15 %57 %45 %56
-%30 = OpCompositeConstruct %29 %24 %24 %24 %24
-OpImageWrite %9 %15 %30
+OpSelectionMerge %72 None
+OpBranchConditional %23 %62 %61
+%61 = OpLabel
+%26 = OpCompositeConstruct %25 %24 %24 %24 %24
+OpImageWrite %9 %22 %26 NonPrivateTexel
+OpBranch %72
+%62 = OpLabel
+%27 = OpBitwiseAnd %5 %16 %28
+%29 = OpIEqual %19 %27 %15
+OpSelectionMerge %71 None
+OpBranchConditional %29 %64 %63
+%63 = OpLabel
+OpBranch %71
+%64 = OpLabel
+%30 = OpBitwiseAnd %5 %16 %31
+%32 = OpIEqual %19 %30 %15
+OpSelectionMerge %70 None
+OpBranchConditional %32 %66 %65
+%65 = OpLabel
+OpBranch %70
+%66 = OpLabel
+%33 = OpBitwiseAnd %5 %16 %34
+%35 = OpIEqual %19 %33 %15
+OpSelectionMerge %69 None
+OpBranchConditional %35 %68 %67
+%67 = OpLabel
+OpBranch %69
+%68 = OpLabel
+OpBranch %69
+%69 = OpLabel
+%49 = OpPhi %5 %50 %68 %40 %67
+%55 = OpPhi %19 %48 %68 %46 %67
+OpBranch %70
+%70 = OpLabel
+%51 = OpPhi %5 %49 %69 %39 %65
+%56 = OpPhi %19 %55 %69 %46 %65
+OpBranch %71
+%71 = OpLabel
+%52 = OpPhi %5 %51 %70 %38 %63
+%57 = OpPhi %19 %56 %70 %46 %63
+OpBranch %72
+%72 = OpLabel
+%53 = OpPhi %5 %52 %71 %37 %61
+%58 = OpPhi %19 %57 %71 %46 %61
+OpBranch %74
+%73 = OpLabel
+OpBranch %74
+%74 = OpLabel
+%54 = OpPhi %5 %50 %73 %53 %72
+%47 = OpPhi %19 %48 %73 %58 %72
+OpBranch %75
+%75 = OpLabel
+OpSelectionMerge %77 None
+OpBranchConditional %47 %76 %77
+%76 = OpLabel
+OpBranch %77
+%77 = OpLabel
+%36 = OpPhi %5 %54 %75 %15 %76
+OpBranch %78
+%78 = OpLabel
+%41 = OpCompositeConstruct %25 %36 %36 %36 %36
+OpImageWrite %9 %15 %41 NonPrivateTexel
 OpReturn
 OpFunctionEnd
 #endif

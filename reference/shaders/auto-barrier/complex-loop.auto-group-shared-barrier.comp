@@ -8,7 +8,8 @@ shared uint _12[32];
 
 void main()
 {
-    uint _34;
+    uint _19;
+    uint _35;
     uint _17 = 0u;
     for (;;)
     {
@@ -19,25 +20,29 @@ void main()
         subgroupBarrier();
         imageStore(_8, int(gl_LocalInvocationIndex), uvec4(_12[gl_LocalInvocationIndex ^ 31u]));
         imageStore(_8, int(gl_LocalInvocationIndex), uvec4(_12[gl_LocalInvocationIndex ^ 15u]));
-        _34 = 0u;
+        _35 = 0u;
+        uint _36;
+        bool _42;
         for (;;)
         {
             subgroupMemoryBarrierShared();
             subgroupBarrier();
-            uint _36 = atomicAdd(_12[gl_LocalInvocationIndex], 1u);
-            uint _39 = atomicOr(_12[gl_LocalInvocationIndex], _36);
+            uint _37 = atomicAdd(_12[gl_LocalInvocationIndex], 1u);
+            uint _39 = atomicOr(_12[gl_LocalInvocationIndex], _37);
             uint _40 = atomicXor(_12[gl_LocalInvocationIndex], _39);
-            uint _35 = _34 + 1u;
-            if (_35 == 4u)
+            _36 = _35 + 1u;
+            _42 = _36 == 4u;
+            if (_42)
             {
                 break;
             }
             else
             {
-                _34 = _35;
+                _35 = _36;
+                continue;
             }
         }
-        uint _19 = _17 + 1u;
+        _19 = _17 + 1u;
         if (_19 == 4u)
         {
             break;
@@ -58,14 +63,15 @@ void main()
 #if 0
 // SPIR-V disassembly
 ; SPIR-V
-; Version: 1.3
+; Version: 1.6
 ; Generator: Unknown(30017); 21022
-; Bound: 54
+; Bound: 59
 ; Schema: 0
 OpCapability Shader
 OpCapability ImageBuffer
-OpMemoryModel Logical GLSL450
-OpEntryPoint GLCompute %3 "main" %15
+OpCapability VulkanMemoryModel
+OpMemoryModel Logical Vulkan
+OpEntryPoint GLCompute %3 "main" %8 %12 %15
 OpExecutionMode %3 LocalSize 32 1 1
 OpName %3 "main"
 OpDecorate %8 DescriptorSet 0
@@ -87,57 +93,65 @@ OpDecorate %15 BuiltIn LocalInvocationIndex
 %18 = OpConstant %5 0
 %20 = OpTypePointer Workgroup %5
 %22 = OpConstant %5 40
-%24 = OpConstant %5 31
-%27 = OpTypeVector %5 4
-%30 = OpConstant %5 15
-%37 = OpConstant %5 2
+%23 = OpConstant %5 2
+%25 = OpConstant %5 31
+%28 = OpTypeVector %5 4
+%31 = OpConstant %5 15
 %38 = OpConstant %5 1
 %41 = OpTypeBool
 %43 = OpConstant %5 4
-%51 = OpConstant %5 3
-%52 = OpConstant %5 264
+%45 = OpTypePointer Function %5
+%56 = OpConstant %5 3
+%57 = OpConstant %5 24840
 %3 = OpFunction %1 None %2
 %4 = OpLabel
-OpBranch %45
-%45 = OpLabel
+OpBranch %48
+%48 = OpLabel
 %13 = OpLoad %6 %8
 %16 = OpLoad %5 %15
-OpBranch %46
-%46 = OpLabel
-%17 = OpPhi %5 %18 %45 %19 %49
-OpControlBarrier %51 %51 %52
-%21 = OpAccessChain %20 %12 %16
-OpStore %21 %22
-%23 = OpBitwiseXor %5 %16 %24
-%25 = OpAccessChain %20 %12 %23
-OpControlBarrier %51 %51 %52
-%26 = OpLoad %5 %25
-%28 = OpCompositeConstruct %27 %26 %26 %26 %26
-OpImageWrite %13 %16 %28
-%29 = OpBitwiseXor %5 %16 %30
-%31 = OpAccessChain %20 %12 %29
-%32 = OpLoad %5 %31
-%33 = OpCompositeConstruct %27 %32 %32 %32 %32
-OpImageWrite %13 %16 %33
-OpLoopMerge %50 %49 None
-OpBranch %47
-%47 = OpLabel
-%34 = OpPhi %5 %18 %46 %35 %47
-OpControlBarrier %51 %51 %52
-%36 = OpAtomicIAdd %5 %21 %37 %18 %38
-%39 = OpAtomicOr %5 %21 %37 %18 %36
-%40 = OpAtomicXor %5 %21 %37 %18 %39
-%35 = OpIAdd %5 %34 %38
-%42 = OpIEqual %41 %35 %43
-OpLoopMerge %48 %47 None
-OpBranchConditional %42 %48 %47
-%48 = OpLabel
 OpBranch %49
 %49 = OpLabel
+%17 = OpPhi %5 %18 %48 %19 %53
+OpControlBarrier %56 %56 %57
+%21 = OpAccessChain %20 %12 %16
+OpStore %21 %22 MakePointerAvailable|NonPrivatePointer %23
+%24 = OpBitwiseXor %5 %16 %25
+%26 = OpAccessChain %20 %12 %24
+OpControlBarrier %56 %56 %57
+%27 = OpLoad %5 %26 MakePointerVisible|NonPrivatePointer %23
+%29 = OpCompositeConstruct %28 %27 %27 %27 %27
+OpImageWrite %13 %16 %29 NonPrivateTexel
+%30 = OpBitwiseXor %5 %16 %31
+%32 = OpAccessChain %20 %12 %30
+%33 = OpLoad %5 %32 MakePointerVisible|NonPrivatePointer %23
+%34 = OpCompositeConstruct %28 %33 %33 %33 %33
+OpImageWrite %13 %16 %34 NonPrivateTexel
+OpLoopMerge %54 %53 None
+OpBranch %50
+%50 = OpLabel
+%35 = OpPhi %5 %18 %49 %36 %51
+OpControlBarrier %56 %56 %57
+%37 = OpAtomicIAdd %5 %21 %23 %18 %38
+%39 = OpAtomicOr %5 %21 %23 %18 %37
+%40 = OpAtomicXor %5 %21 %23 %18 %39
+%36 = OpIAdd %5 %35 %38
+%42 = OpIEqual %41 %36 %43
+OpLoopMerge %52 %51 None
+OpBranch %51
+%51 = OpLabel
+OpBranchConditional %42 %52 %50
+%52 = OpLabel
 %19 = OpIAdd %5 %17 %38
 %44 = OpIEqual %41 %19 %43
-OpBranchConditional %44 %50 %46
-%50 = OpLabel
+OpSelectionMerge %58 None
+OpBranchConditional %44 %54 %53
+%58 = OpLabel
+OpUnreachable
+%53 = OpLabel
+OpBranch %49
+%54 = OpLabel
+OpBranch %55
+%55 = OpLabel
 OpReturn
 OpFunctionEnd
 #endif

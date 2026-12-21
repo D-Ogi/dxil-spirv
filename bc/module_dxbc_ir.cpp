@@ -31,6 +31,7 @@
 #include <array>
 
 #include "../dxil.hpp"
+#include "dxil_frag_coord_center.h"
 #include <assert.h>
 
 // dxbc-spirv
@@ -110,7 +111,16 @@ static DXIL::InputPrimitive convert_input_primitive_type(ir::PrimitiveType type)
 	case ir::PrimitiveType::eTrianglesAdj:
 		return DXIL::InputPrimitive::TriangleWithAdjaceny;
 	default:
+	{
+		uint32_t raw = static_cast<uint32_t>(type);
+		uint32_t patch_base = static_cast<uint32_t>(ir::PrimitiveType::ePatch);
+		if (raw > patch_base && raw <= patch_base + 32)
+		{
+			return static_cast<DXIL::InputPrimitive>(
+			    static_cast<uint32_t>(DXIL::InputPrimitive::ControlPointPatch1) + (raw - patch_base - 1));
+		}
 		return DXIL::InputPrimitive::Undefined;
+	}
 	}
 }
 
@@ -241,19 +251,8 @@ static DXIL::Semantic convert_semantic(ir::BuiltIn builtin)
 
 static DXIL::InterpolationMode convert_interpolation_mode(ir::InterpolationMode mode)
 {
-	switch (mode)
-	{
-	case ir::InterpolationMode::eCentroid:
-		return DXIL::InterpolationMode::LinearCentroid;
-	case ir::InterpolationMode::eNoPerspective:
-		return DXIL::InterpolationMode::LinearNoperspective;
-	case ir::InterpolationMode::eFlat:
-		return DXIL::InterpolationMode::Constant;
-	case ir::InterpolationMode::eSample:
-		return DXIL::InterpolationMode::LinearSample;
-	default:
-		return DXIL::InterpolationMode::Undefined;
-	}
+	return static_cast<DXIL::InterpolationMode>(
+	    dxil_spv_convert_dxbc_interp_flags(static_cast<uint32_t>(mode)));
 }
 
 static DXIL::AtomicBinOp convert_atomic_binop(ir::AtomicOp binop)
@@ -480,7 +479,7 @@ struct DXILIntrinsicTable
 		unsigned num_overloads;
 	};
 
-	FunctionEntry intrinsic_functions[int(DXIL::Op::Count)] = {};
+	FunctionEntry intrinsic_functions[DXIL::OpLutSize] = {};
 
 	Function *get(Module &module, DXIL::Op op,
 	              Type *return_type,
@@ -493,7 +492,9 @@ Function *DXILIntrinsicTable::get(
 	Type *return_type, const Vector<Type *> &argument_types,
 	Type *overload_type, uint64_t &tween)
 {
-	auto &entry = intrinsic_functions[int(op)];
+	int lut_index = DXIL::op_lut_index(uint32_t(op));
+	assert(lut_index >= 0);
+	auto &entry = intrinsic_functions[lut_index];
 
 	for (unsigned i = 0; i < entry.num_overloads; i++)
 		if (entry.overloads[i].overload_type == overload_type)
@@ -3198,7 +3199,7 @@ MDOperand *ParseContext::create_entry_point_meta(Function *patch_control_func)
 
 void ParseContext::set_function_attributes(Function *func)
 {
-	Vector<std::pair<String, String>> attrs;
+	AttributeList attrs;
 
 	for_all_opcodes(builder, ir::OpCode::eSetFpMode, [&](const ir::Op &op) {
 		auto round = ir::RoundMode(op.getOperand(1));
@@ -3229,14 +3230,14 @@ void ParseContext::set_function_attributes(Function *func)
 		}
 
 		if (round == ir::RoundMode::eZero)
-			attrs.emplace_back(round_mode, "rtz");
+			attrs.string_attributes.emplace_back(round_mode, "rtz");
 		else if (round == ir::RoundMode::eNearestEven)
-			attrs.emplace_back(round_mode, "rte");
+			attrs.string_attributes.emplace_back(round_mode, "rte");
 
 		if (denorm == ir::DenormMode::eFlush)
-			attrs.emplace_back(denorm_mode, "ftz");
+			attrs.string_attributes.emplace_back(denorm_mode, "ftz");
 		else if (denorm == ir::DenormMode::ePreserve)
-			attrs.emplace_back(denorm_mode, "preserve");
+			attrs.string_attributes.emplace_back(denorm_mode, "preserve");
 
 		global_fp_flags |= op.getFlags();
 		return true;
@@ -3721,7 +3722,7 @@ bool ParseContext::emit_function_bodies()
 				func = context.construct<Function>(func_type, ++tween_id, module);
 
 				for (unsigned i = 0; i < op.getOperandCount(); i++)
-					func->add_argument(context.construct<Argument>(types[i], i));
+					func->add_argument(context.construct<Argument>(types[i], i, true));
 
 				func->set_structured_control_flow();
 				function_map[op.getDef()] = func;
@@ -3992,7 +3993,7 @@ Module *parseDXBCBinary(LLVMContext &context, const void* data, size_t size)
 	options.arithmeticOptions.lowerF32toF16 = true;
 	options.arithmeticOptions.lowerConvertFtoI = false;
 	options.arithmeticOptions.lowerGsVertexCountIn = true;
-	options.arithmeticOptions.hasNvUnsignedItoFBug = true;
+	options.arithmeticOptions.hasNvUnsignedItoFBug = false;
 
 	options.min16Options.enableFloat16 = true;
 	options.min16Options.enableInt16 = true;
@@ -4005,7 +4006,7 @@ Module *parseDXBCBinary(LLVMContext &context, const void* data, size_t size)
 
 	options.bufferOptions.useTypedForRaw = false;
 	options.bufferOptions.useTypedForStructured = false;
-	options.bufferOptions.useTypedForSparseFeedback = true;
+	options.bufferOptions.useTypedForSparseFeedback = false;
 	options.bufferOptions.useRawForTypedAtomic = false;
 
 	options.scalarizeOptions.subDwordVectors = true;

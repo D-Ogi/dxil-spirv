@@ -45,7 +45,7 @@
 #ifndef SpvBuilder_H
 #define SpvBuilder_H
 
-#include "Logger.h"
+//#include "Logger.h"
 #include "spirv.hpp"
 #include "spvIR.h"
 
@@ -53,6 +53,7 @@
 #include <memory>
 #include <sstream>
 #include <stack>
+#include <type_traits>
 
 #include "thread_local_allocator.hpp"
 
@@ -60,7 +61,7 @@ namespace spv {
 
 class Builder {
 public:
-    Builder(unsigned int userNumber, SpvBuildLogger* logger);
+    explicit Builder(unsigned int userNumber);
     virtual ~Builder();
 
     static const int maxMatrixSize = 4;
@@ -127,7 +128,10 @@ public:
     Id makeIntType(int width) { return makeIntegerType(width, true); }
     Id makeUintType(int width) { return makeIntegerType(width, false); }
     Id makeFloatType(int width, int encoding = -1);
-    Id makeCooperativeMatrixType(spv::Id scalar_type, spv::Id rows, spv::Id cols, spv::Id use);
+    // The scope is part of the type. It defaults to the subgroup scope, which every caller of the AGS WMMA path
+    // and of the wave operations of Linear Algebra uses.
+    Id makeCooperativeMatrixType(spv::Id scalar_type, spv::Id rows, spv::Id cols, spv::Id use,
+                                 spv::Scope scope = spv::ScopeSubgroup);
     Id makeStructType(const dxil_spv::Vector<Id>& members, const char*);
     Id makeStructResultType(Id type0, Id type1);
     Id makeVectorType(Id component, int size);
@@ -263,6 +267,7 @@ public:
     Id makeFloat8Constant(uint8_t f8, int encoding, bool specConstant = false);
 #endif
     Id makeNullConstant(Id type);
+    void addGlobalVariableZeroInitializer(Id id);
 
     // Turn the array of constants into a proper spv constant of the requested type.
     Id makeCompositeConstant(Id type, const dxil_spv::Vector<Id>& comps, bool specConst = false);
@@ -272,9 +277,19 @@ public:
     void addExecutionMode(Function*, ExecutionMode mode, int value1 = -1, int value2 = -1, int value3 = -1);
     void addExecutionModeId(Function*, ExecutionMode mode, spv::Id id1 = 0, spv::Id id2 = 0, spv::Id id3 = 0);
     void addName(Id, const char* name);
+    void replaceNameTarget(Id oldId, Id newId);
     void addMemberName(Id, int member, const char* name);
     void addDecoration(Id, Decoration, int num = -1);
+    // An unsigned value always adds the literal. A uint32_t value such as binding 0xFFFFFFFF must not
+    // become -1, which means "no literal" in the int overload.
+    template <typename T, typename std::enable_if<std::is_unsigned<T>::value && !std::is_same<T, bool>::value, int>::type = 0>
+    void addDecoration(Id id, Decoration decoration, T num)
+    {
+        addDecorationLiteral(id, decoration, unsigned(num));
+    }
+    void addDecorationLiteral(Id, Decoration, unsigned num);
     void removeDecorations(const dxil_spv::UnorderedSet<spv::Id> &ids);
+    void removeLocalVariables(const dxil_spv::UnorderedSet<spv::Id> &ids);
     bool hasDecoration(Id, Decoration) const;
     void addUniqueDecoration(Id, Decoration, int num = -1);
     void addMemberDecoration(Id, unsigned int member, Decoration, int num = -1);
@@ -295,20 +310,16 @@ public:
 
     // Create a return. An 'implicit' return is one not appearing in the source
     // code.  In the case of an implicit return, no post-return block is inserted.
-    void makeReturn(bool implicit, Id retVal = 0);
+    void makeReturn();
+    void makeReturnValue(Id retVal);
 
     // Generate all the code needed to finish up a function.
     void leaveFunction();
-
-    // Create a discard.
-    void makeDiscard();
 
     // Create a global or function local or IO variable.
     Id createVariable(StorageClass, Id type, const char* name = 0);
     Id createVariableWithInitializer(StorageClass, Id type, Id initializer, const char* name = 0);
 
-    // Create an intermediate with an undefined value.
-    Id createUndefined(Id type);
     // Create at global scope.
     Id createUndefinedConstant(Id type);
 
@@ -429,29 +440,6 @@ public:
     // matrix constructor
     Id createMatrixConstructor(Decoration precision, const dxil_spv::Vector<Id>& sources, Id constructee);
 
-    // Helper to use for building nested control flow with if-then-else.
-    class If {
-    public:
-        If(Id condition, unsigned int ctrl, Builder& builder);
-        ~If() {}
-
-        void makeBeginElse();
-        void makeEndIf();
-
-    private:
-        If(const If&);
-        If& operator=(If&);
-
-        Builder& builder;
-        Id condition;
-        unsigned int control;
-        Function* function;
-        Block* headerBlock;
-        Block* thenBlock;
-        Block* elseBlock;
-        Block* mergeBlock;
-    };
-
     // Make a switch statement.  A switch has 'numSegments' of pieces of code, not containing
     // any case/default labels, all separated by one or more case/default labels.  Each possible
     // case value v is a jump to the caseValues[v] segment.  The defaultSegment is also in this
@@ -467,43 +455,7 @@ public:
     void makeSwitch(Id condition, unsigned int control, int numSegments, const dxil_spv::Vector<int>& caseValues,
                     const dxil_spv::Vector<int>& valueToSegment, int defaultSegment, dxil_spv::Vector<Block*>& segmentBB); // return argument
 
-    // Add a branch to the innermost switch's merge block.
-    void addSwitchBreak();
-
-    // Move to the next code segment, passing in the return argument in makeSwitch()
-    void nextSwitchSegment(dxil_spv::Vector<Block*>& segmentBB, int segment);
-
-    // Finish off the innermost switch.
     void endSwitch(dxil_spv::Vector<Block*>& segmentBB);
-
-    struct LoopBlocks {
-        LoopBlocks(Block& head, Block& body, Block& merge, Block& continue_target) :
-            head(head), body(body), merge(merge), continue_target(continue_target) { }
-        Block &head, &body, &merge, &continue_target;
-        LoopBlocks& operator=(const LoopBlocks&) = delete;
-        LoopBlocks(const LoopBlocks&) = default;
-    private:
-        LoopBlocks();
-    };
-
-    // Start a new loop and prepare the builder to generate code for it.  Until
-    // closeLoop() is called for this loop, createLoopContinue() and
-    // createLoopExit() will target its corresponding blocks.
-    LoopBlocks& makeNewLoop();
-
-    // Create a new block in the function containing the build point.  Memory is
-    // owned by the function object.
-    Block& makeNewBlock();
-
-    // Add a branch to the continue_target of the current (innermost) loop.
-    void createLoopContinue();
-
-    // Add an exit (e.g. "break") from the innermost loop that we're currently
-    // in.
-    void createLoopExit();
-
-    // Close the innermost loop that you're in
-    void closeLoop();
 
     //
     // Access chain design for an R-Value vs. L-Value:
@@ -601,9 +553,6 @@ public:
     // based on the type of the base and the chain of dereferences.
     Id accessChainGetInferredType();
 
-    // Remove OpDecorate instructions whose operands are defined in unreachable
-    // blocks.
-    void eliminateDeadDecorations();
     void dump(dxil_spv::Vector<unsigned int>&) const;
 
     void createBranch(Block* block);
@@ -650,7 +599,7 @@ protected:
     Id collapseAccessChain();
     void transferAccessChainSwizzle(bool dynamic);
     void simplifyAccessChainSwizzle();
-    void createAndSetNoPredecessorBlock(const char*);
+    //void createAndSetNoPredecessorBlock(const char*);
     void dumpSourceInstructions(dxil_spv::Vector<unsigned int>&) const;
     void dumpInstructions(dxil_spv::Vector<unsigned int>&, const dxil_spv::Vector<std::unique_ptr<Instruction> >&) const;
     void dumpModuleProcesses(dxil_spv::Vector<unsigned int>&) const;
@@ -710,10 +659,7 @@ protected:
     std::stack<Block*> switchMerges;
 
     // Our loop stack.
-    std::stack<LoopBlocks> loops;
-
-    // The stream for outputting warnings and errors.
-    SpvBuildLogger* logger;
+    //std::stack<LoopBlocks> loops;
 
     dxil_spv::Vector<std::pair<dxil_spv::String, spv::Id>> importIDCache;
 };  // end Builder class

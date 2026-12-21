@@ -24,6 +24,7 @@
 
 #include "opcodes/opcodes.hpp"
 #include "dxil_common.hpp"
+#include "dxil_waveops.hpp"
 #include "opcodes/converter_impl.hpp"
 #include "spirv_module.hpp"
 #include "logging.hpp"
@@ -326,6 +327,65 @@ bool emit_ray_tracing_ray_flags_instruction(Converter::Impl &impl, const llvm::C
 	return emit_ray_tracing_load_uint(impl, inst, spv::BuiltInIncomingRayFlagsKHR);
 }
 
+static spv::Id emit_triangle_positions_array_to_vec9(Converter::Impl &impl, const llvm::CallInst *inst,
+                                                     spv::Id positions_array_id, bool bind_to_instruction = true)
+{
+	if (inst->getType()->getTypeID() != llvm::Type::TypeID::VectorTyID ||
+	    inst->getType()->getVectorNumElements() != 9 ||
+	    inst->getType()->getVectorElementType()->getTypeID() != llvm::Type::TypeID::FloatTyID)
+	{
+		LOGE("TriangleObjectPosition must return <9 x float>.\n");
+		return 0;
+	}
+
+	auto &builder = impl.builder();
+	spv::Id float32 = builder.makeFloatType(32);
+
+	spv::Id components[9];
+	for (uint32_t v = 0; v < 3; v++)
+	{
+		for (uint32_t c = 0; c < 3; c++)
+		{
+			auto *extract = impl.allocate(spv::OpCompositeExtract, float32);
+			extract->add_id(positions_array_id);
+			extract->add_literal(v);
+			extract->add_literal(c);
+			impl.add(extract);
+			components[3 * v + c] = extract->id;
+		}
+	}
+
+	auto *construct = bind_to_instruction
+		? impl.allocate(spv::OpCompositeConstruct, inst)
+		: impl.allocate(spv::OpCompositeConstruct, impl.get_type_id(inst->getType()));
+	for (uint32_t i = 0; i < 9; i++)
+		construct->add_id(components[i]);
+	impl.add(construct);
+	return construct->id;
+}
+
+bool emit_ray_tracing_cluster_id_instruction(Converter::Impl &impl, const llvm::CallInst *inst)
+{
+	// Return CLUSTER_ID_INVALID (0xFFFFFFFF) when cluster acceleration structures are unavailable.
+	impl.rewrite_value(inst, impl.builder().makeUintConstant(0xffffffffu));
+	return true;
+}
+
+bool emit_ray_tracing_triangle_object_position_instruction(Converter::Impl &impl, const llvm::CallInst *inst)
+{
+	auto &builder = impl.builder();
+	spv::Id float32 = builder.makeFloatType(32);
+	spv::Id vec3float32 = builder.makeVectorType(float32, 3);
+	spv::Id array3vec3float32 = builder.makeArrayType(vec3float32, builder.makeUintConstant(3), 0);
+
+	spv::Id var_id = impl.spirv_module.get_builtin_shader_input(spv::BuiltInHitTriangleVertexPositionsKHR);
+	auto *positions = impl.allocate(spv::OpLoad, array3vec3float32);
+	positions->add_id(var_id);
+	impl.add(positions);
+
+	return emit_triangle_positions_array_to_vec9(impl, inst, positions->id) != 0;
+}
+
 bool emit_ray_tracing_hit_kind_instruction(Converter::Impl &impl, const llvm::CallInst *inst)
 {
 	return emit_ray_tracing_load_uint(impl, inst, spv::BuiltInHitKindKHR);
@@ -417,6 +477,13 @@ bool build_ray_query_object(Converter::Impl &impl, const llvm::Value *operand,
 			impl.add(chain);
 
 			object_id = chain->id;
+
+			// Special weird quirk of ray-query.
+			if (!value_is_statically_wave_uniform(impl, operand))
+			{
+				builder.addDecoration(object_id, spv::DecorationNonUniform);
+				builder.addCapability(spv::CapabilityShaderNonUniform);
+			}
 		}
 		else
 		{
@@ -620,6 +687,29 @@ bool emit_ray_query_get_matrix_value_instruction(Converter::Impl &impl, const ll
 	extract_op->add_literal(row);
 	impl.add(extract_op);
 	return true;
+}
+
+bool emit_ray_query_triangle_object_position_instruction(Converter::Impl &impl, const llvm::CallInst *instruction,
+                                                         spv::RayQueryIntersection intersection)
+{
+	auto &builder = impl.builder();
+	spv::Id ray_object_id = 0;
+	if (!build_ray_query_object(impl, instruction->getOperand(1), ray_object_id))
+		return false;
+
+	builder.addExtension("SPV_KHR_ray_tracing_position_fetch");
+	builder.addCapability(spv::CapabilityRayQueryPositionFetchKHR);
+
+	spv::Id float32 = builder.makeFloatType(32);
+	spv::Id vec3float32 = builder.makeVectorType(float32, 3);
+	spv::Id array3vec3float32 = builder.makeArrayType(vec3float32, builder.makeUintConstant(3), 0);
+
+	auto *positions = impl.allocate(spv::OpRayQueryGetIntersectionTriangleVertexPositionsKHR, array3vec3float32);
+	positions->add_id(ray_object_id);
+	positions->add_id(builder.makeUintConstant(intersection));
+	impl.add(positions);
+
+	return emit_triangle_positions_array_to_vec9(impl, instruction, positions->id) != 0;
 }
 
 bool emit_ray_query_commit_non_opaque_triangle_instruction(Converter::Impl &impl, const llvm::CallInst *instruction)
@@ -1356,6 +1446,42 @@ bool emit_hit_object_attributes_instruction(Converter::Impl &impl, const llvm::C
     store->add_id(not_hit->id);
     impl.add(store);
 
+	return true;
+}
+
+bool emit_hit_object_triangle_object_position_instruction(Converter::Impl &impl, const llvm::CallInst *instruction)
+{
+	auto &builder = impl.builder();
+
+	builder.addExtension("SPV_EXT_shader_invocation_reorder");
+	builder.addCapability(spv::CapabilityShaderInvocationReorderEXT);
+	builder.addExtension("SPV_KHR_ray_tracing_position_fetch");
+	builder.addCapability(spv::CapabilityRayTracingPositionFetchKHR);
+
+	// Keep suppress_unbound = false so HitObject::FromRayQuery (which starts unbound until SBT assignment)
+	// retains its recorded hit state; guard non-hit objects (Miss/Empty) via OpHitObjectIsHitEXT.
+	spv::Id hit_object = consume_hit_object(impl, instruction);
+
+	spv::Id float32 = builder.makeFloatType(32);
+	spv::Id vec3float32 = builder.makeVectorType(float32, 3);
+	spv::Id array3vec3float32 = builder.makeArrayType(vec3float32, builder.makeUintConstant(3), 0);
+
+	auto *positions = impl.allocate(spv::OpHitObjectGetIntersectionTriangleVertexPositionsEXT, array3vec3float32);
+	positions->add_id(hit_object);
+	impl.add(positions);
+
+	spv::Id vec9_id = emit_triangle_positions_array_to_vec9(impl, instruction, positions->id, false);
+	if (!vec9_id)
+		return false;
+
+	auto *is_hit = impl.allocate(spv::OpHitObjectIsHitEXT, builder.makeBoolType());
+	is_hit->add_id(hit_object);
+	impl.add(is_hit);
+
+	spv::Id zero_vec9 = builder.makeNullConstant(impl.get_type_id(instruction->getType()));
+	auto *select_op = impl.allocate(spv::OpSelect, instruction);
+	select_op->add_ids({ is_hit->id, vec9_id, zero_vec9 });
+	impl.add(select_op);
 	return true;
 }
 

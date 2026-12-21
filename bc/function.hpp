@@ -96,6 +96,12 @@ private:
 	const String *value;
 };
 
+struct AttributeList
+{
+	Vector<std::pair<String, String>> string_attributes;
+	Vector<uint32_t> no_alias_arguments;
+};
+
 class Function : public Constant
 {
 public:
@@ -104,9 +110,17 @@ public:
 		return ValueKind::Function;
 	}
 	explicit Function(FunctionType *function_type, uint64_t value_id, Module &module);
+	Module &getParent() const
+	{
+		return module;
+	}
 	const String &getName() const;
 
 	void set_basic_blocks(Vector<BasicBlock *> basic_blocks);
+	bool empty() const
+	{
+		return basic_blocks.empty();
+	}
 	IteratorAdaptor<BasicBlock, Vector<BasicBlock *>::const_iterator> begin() const;
 	IteratorAdaptor<BasicBlock, Vector<BasicBlock *>::const_iterator> end() const;
 	FunctionType *getFunctionType() const;
@@ -116,11 +130,14 @@ public:
 	void add_argument(Argument *arg);
 	IteratorAdaptor<const Argument, Vector<Argument *>::const_iterator> arg_begin() const;
 	IteratorAdaptor<const Argument, Vector<Argument *>::const_iterator> arg_end() const;
+	const Argument *getArg(unsigned index) const;
 
 	// Bare bones implementation, we only need it for fp32-denorm-mode attribute.
 	Attribute getFnAttribute(const char *attribute) const;
 	bool hasFnAttribute(const char *attribute) const;
-	void set_attributes(Vector<std::pair<String, String>> attributes);
+	void set_attributes(AttributeList attributes);
+
+	bool argument_is_no_alias(unsigned argument_number) const;
 
 	bool get_structured_control_flow() const;
 	void set_structured_control_flow();
@@ -133,7 +150,7 @@ private:
 	FunctionType *function_type;
 	Vector<BasicBlock *> basic_blocks;
 	Vector<Argument *> arguments;
-	Vector<std::pair<String, String>> attributes;
+	AttributeList attributes;
 	bool structured_control_flow = false;
 };
 } // namespace LLVMBC

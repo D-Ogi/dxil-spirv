@@ -16,10 +16,10 @@ void main()
 {
     rayQueryInitializeEXT(_28, _10, 132u, 170u, vec3(1.0, 2.0, 3.0), 4.0, vec3(5.0, 6.0, 7.0), 8.0);
     bool _43 = rayQueryProceedEXT(_28);
-    uint _177;
-    uint _178;
-    uint _179;
-    uint _180;
+    uint _212;
+    uint _213;
+    uint _214;
+    uint _215;
     if (_43)
     {
         uint _47;
@@ -84,12 +84,12 @@ void main()
             _176 = _175 == 0u;
             if (_176)
             {
-                float _204 = rayQueryGetIntersectionTEXT(_28, bool(0u));
-                imageStore(_15, int((gl_LocalInvocationIndex * 64u) + 6u), uvec4(floatBitsToUint(_204)));
-                vec2 _211 = rayQueryGetIntersectionBarycentricsEXT(_28, bool(0u));
-                imageStore(_15, int((gl_LocalInvocationIndex * 64u) + 7u), uvec4(floatBitsToUint(_211.y)));
-                bool _219 = rayQueryGetIntersectionFrontFaceEXT(_28, bool(0u));
-                imageStore(_14, int((gl_LocalInvocationIndex * 64u) + 8u), uvec4(_219 ? 100u : 10u));
+                float _186 = rayQueryGetIntersectionTEXT(_28, bool(0u));
+                imageStore(_15, int((gl_LocalInvocationIndex * 64u) + 6u), uvec4(floatBitsToUint(_186)));
+                vec2 _193 = rayQueryGetIntersectionBarycentricsEXT(_28, bool(0u));
+                imageStore(_15, int((gl_LocalInvocationIndex * 64u) + 7u), uvec4(floatBitsToUint(_193.y)));
+                bool _201 = rayQueryGetIntersectionFrontFaceEXT(_28, bool(0u));
+                imageStore(_14, int((gl_LocalInvocationIndex * 64u) + 8u), uvec4(_201 ? 100u : 10u));
                 rayQueryConfirmIntersectionEXT(_28);
                 _47 = _46 + 1u;
                 _50 = _49;
@@ -97,34 +97,34 @@ void main()
             }
             else
             {
-                uint frontier_phi_9_6_ladder;
-                uint frontier_phi_9_6_ladder_1;
-                uint frontier_phi_9_6_ladder_2;
+                uint _412;
+                uint _413;
+                uint _414;
                 if (_175 == 1u)
                 {
-                    bool _357 = rayQueryGetIntersectionCandidateAABBOpaqueEXT(_28);
-                    uint _359 = uint(!_357);
+                    bool _178 = rayQueryGetIntersectionCandidateAABBOpaqueEXT(_28);
+                    uint _180 = uint(!_178);
                     rayQueryGenerateIntersectionEXT(_28, 0.5);
-                    frontier_phi_9_6_ladder = _46;
-                    frontier_phi_9_6_ladder_1 = _359 + _49;
-                    frontier_phi_9_6_ladder_2 = (_359 ^ 1u) + _51;
+                    _412 = _46;
+                    _413 = _180 + _49;
+                    _414 = (_180 ^ 1u) + _51;
                 }
                 else
                 {
-                    frontier_phi_9_6_ladder = _46;
-                    frontier_phi_9_6_ladder_1 = _49;
-                    frontier_phi_9_6_ladder_2 = _51;
+                    _412 = _46;
+                    _413 = _49;
+                    _414 = _51;
                 }
-                _47 = frontier_phi_9_6_ladder;
-                _50 = frontier_phi_9_6_ladder_1;
-                _52 = frontier_phi_9_6_ladder_2;
+                _47 = _412;
+                _50 = _413;
+                _52 = _414;
             }
             if (_47 == 4u)
             {
                 rayQueryTerminateEXT(_28);
             }
-            bool _377 = rayQueryProceedEXT(_28);
-            if (_377)
+            bool _211 = rayQueryProceedEXT(_28);
+            if (_211)
             {
                 _46 = _47;
                 _49 = _50;
@@ -136,97 +136,97 @@ void main()
                 break;
             }
         }
-        _177 = _54;
-        _178 = _47;
-        _179 = _50;
-        _180 = _52;
+        _212 = _54;
+        _213 = _47;
+        _214 = _50;
+        _215 = _52;
     }
     else
     {
-        _177 = gl_LocalInvocationIndex << 6u;
-        _178 = 0u;
-        _179 = 0u;
-        _180 = 0u;
+        _212 = gl_LocalInvocationIndex << 6u;
+        _213 = 0u;
+        _214 = 0u;
+        _215 = 0u;
     }
-    uint _181 = rayQueryGetRayFlagsEXT(_28);
-    imageStore(_14, int(_177 | 9u), uvec4(_181));
-    vec3 _185 = rayQueryGetWorldRayOriginEXT(_28);
-    imageStore(_15, int(_177 | 10u), uvec4(floatBitsToUint(_185.x)));
-    vec3 _191 = rayQueryGetWorldRayDirectionEXT(_28);
-    imageStore(_15, int(_177 | 11u), uvec4(floatBitsToUint(_191.y)));
-    float _197 = rayQueryGetRayTMinEXT(_28);
-    imageStore(_15, int(_177 | 12u), uvec4(floatBitsToUint(_197)));
-    uint _201 = rayQueryGetIntersectionTypeEXT(_28, bool(1u));
-    if (!(_201 == 0u))
+    uint _216 = rayQueryGetRayFlagsEXT(_28);
+    imageStore(_14, int((_212 | 9u) + 0u), uvec4(_216));
+    vec3 _221 = rayQueryGetWorldRayOriginEXT(_28);
+    imageStore(_15, int((_212 | 10u) + 0u), uvec4(floatBitsToUint(_221.x)));
+    vec3 _227 = rayQueryGetWorldRayDirectionEXT(_28);
+    imageStore(_15, int((_212 | 11u) + 0u), uvec4(floatBitsToUint(_227.y)));
+    float _234 = rayQueryGetRayTMinEXT(_28);
+    imageStore(_15, int((_212 | 12u) + 0u), uvec4(floatBitsToUint(_234)));
+    uint _239 = rayQueryGetIntersectionTypeEXT(_28, bool(1u));
+    if (!(_239 == 0u))
     {
-        uint _230 = rayQueryGetIntersectionInstanceIdEXT(_28, bool(1u));
-        imageStore(_14, int(_177 | 32u), uvec4(_230));
-        uint _234 = rayQueryGetIntersectionInstanceCustomIndexEXT(_28, bool(1u));
-        imageStore(_14, int(_177 | 33u), uvec4(_234));
-        uint _238 = rayQueryGetIntersectionGeometryIndexEXT(_28, bool(1u));
-        imageStore(_14, int(_177 | 34u), uvec4(_238));
-        uint _242 = rayQueryGetIntersectionPrimitiveIndexEXT(_28, bool(1u));
-        imageStore(_14, int(_177 | 35u), uvec4(_242));
-        vec3 _246 = rayQueryGetIntersectionObjectRayOriginEXT(_28, bool(1u));
-        imageStore(_15, int(_177 | 36u), uvec4(floatBitsToUint(_246.x)));
-        vec3 _252 = rayQueryGetIntersectionObjectRayDirectionEXT(_28, bool(1u));
-        imageStore(_15, int(_177 | 37u), uvec4(floatBitsToUint(_252.y)));
-        uint _258 = rayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetEXT(_28, bool(1u));
-        imageStore(_14, int(_177 | 38u), uvec4(_258));
-        mat4x3 _262 = rayQueryGetIntersectionWorldToObjectEXT(_28, bool(1u));
-        mat4x3 _264 = rayQueryGetIntersectionWorldToObjectEXT(_28, bool(1u));
-        mat4x3 _266 = rayQueryGetIntersectionWorldToObjectEXT(_28, bool(1u));
-        mat4x3 _268 = rayQueryGetIntersectionWorldToObjectEXT(_28, bool(1u));
-        mat4x3 _270 = rayQueryGetIntersectionObjectToWorldEXT(_28, bool(1u));
-        mat4x3 _272 = rayQueryGetIntersectionObjectToWorldEXT(_28, bool(1u));
-        mat4x3 _274 = rayQueryGetIntersectionObjectToWorldEXT(_28, bool(1u));
-        mat4x3 _276 = rayQueryGetIntersectionObjectToWorldEXT(_28, bool(1u));
-        uint _278 = gl_LocalInvocationIndex << 2u;
-        uint _283 = (gl_LocalInvocationIndex * 16u) + 156u;
-        imageStore(_16, int(_283), uvec4(floatBitsToUint(_262[0].x)));
-        imageStore(_16, int(_283 + 1u), uvec4(floatBitsToUint(_264[1].x)));
-        imageStore(_16, int(_283 + 2u), uvec4(floatBitsToUint(_266[2].x)));
-        imageStore(_16, int(_283 + 3u), uvec4(floatBitsToUint(_268[3].x)));
-        uint _299 = (gl_LocalInvocationIndex * 16u) + 160u;
-        imageStore(_16, int(_299), uvec4(floatBitsToUint(_270[0].x)));
-        imageStore(_16, int(_299 + 1u), uvec4(floatBitsToUint(_272[1].x)));
-        imageStore(_16, int(_299 + 2u), uvec4(floatBitsToUint(_274[2].x)));
-        imageStore(_16, int(_299 + 3u), uvec4(floatBitsToUint(_276[3].x)));
-        mat4x3 _311 = rayQueryGetIntersectionWorldToObjectEXT(_28, bool(1u));
-        mat4x3 _313 = rayQueryGetIntersectionWorldToObjectEXT(_28, bool(1u));
-        mat4x3 _315 = rayQueryGetIntersectionWorldToObjectEXT(_28, bool(1u));
-        mat4x3 _317 = rayQueryGetIntersectionObjectToWorldEXT(_28, bool(1u));
-        mat4x3 _319 = rayQueryGetIntersectionObjectToWorldEXT(_28, bool(1u));
-        mat4x3 _321 = rayQueryGetIntersectionObjectToWorldEXT(_28, bool(1u));
-        uint _327 = (gl_LocalInvocationIndex * 12u) + 123u;
-        imageStore(_17, int(_327), uvec4(floatBitsToUint(_311[0].x)));
-        imageStore(_17, int(_327 + 1u), uvec4(floatBitsToUint(_313[0].y)));
-        imageStore(_17, int(_327 + 2u), uvec4(floatBitsToUint(_315[0].z)));
-        uint _340 = (gl_LocalInvocationIndex * 12u) + 126u;
-        imageStore(_17, int(_340), uvec4(floatBitsToUint(_317[0].x)));
-        imageStore(_17, int(_340 + 1u), uvec4(floatBitsToUint(_319[0].y)));
-        imageStore(_17, int(_340 + 2u), uvec4(floatBitsToUint(_321[0].z)));
-        float _349 = rayQueryGetIntersectionTEXT(_28, bool(1u));
-        imageStore(_15, int(_177 | 43u), uvec4(floatBitsToUint(_349)));
+        uint _241 = rayQueryGetIntersectionInstanceIdEXT(_28, bool(1u));
+        imageStore(_14, int((_212 | 32u) + 0u), uvec4(_241));
+        uint _246 = rayQueryGetIntersectionInstanceCustomIndexEXT(_28, bool(1u));
+        imageStore(_14, int((_212 | 33u) + 0u), uvec4(_246));
+        uint _251 = rayQueryGetIntersectionGeometryIndexEXT(_28, bool(1u));
+        imageStore(_14, int((_212 | 34u) + 0u), uvec4(_251));
+        uint _256 = rayQueryGetIntersectionPrimitiveIndexEXT(_28, bool(1u));
+        imageStore(_14, int((_212 | 35u) + 0u), uvec4(_256));
+        vec3 _261 = rayQueryGetIntersectionObjectRayOriginEXT(_28, bool(1u));
+        imageStore(_15, int((_212 | 36u) + 0u), uvec4(floatBitsToUint(_261.x)));
+        vec3 _268 = rayQueryGetIntersectionObjectRayDirectionEXT(_28, bool(1u));
+        imageStore(_15, int((_212 | 37u) + 0u), uvec4(floatBitsToUint(_268.y)));
+        uint _275 = rayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetEXT(_28, bool(1u));
+        imageStore(_14, int((_212 | 38u) + 0u), uvec4(_275));
+        mat4x3 _280 = rayQueryGetIntersectionWorldToObjectEXT(_28, bool(1u));
+        mat4x3 _282 = rayQueryGetIntersectionWorldToObjectEXT(_28, bool(1u));
+        mat4x3 _284 = rayQueryGetIntersectionWorldToObjectEXT(_28, bool(1u));
+        mat4x3 _286 = rayQueryGetIntersectionWorldToObjectEXT(_28, bool(1u));
+        mat4x3 _288 = rayQueryGetIntersectionObjectToWorldEXT(_28, bool(1u));
+        mat4x3 _290 = rayQueryGetIntersectionObjectToWorldEXT(_28, bool(1u));
+        mat4x3 _292 = rayQueryGetIntersectionObjectToWorldEXT(_28, bool(1u));
+        mat4x3 _294 = rayQueryGetIntersectionObjectToWorldEXT(_28, bool(1u));
+        uint _296 = gl_LocalInvocationIndex << 2u;
+        uint _301 = (gl_LocalInvocationIndex * 16u) + 156u;
+        imageStore(_16, int(_301), uvec4(floatBitsToUint(_280[0].x)));
+        imageStore(_16, int(_301 + 1u), uvec4(floatBitsToUint(_282[1].x)));
+        imageStore(_16, int(_301 + 2u), uvec4(floatBitsToUint(_284[2].x)));
+        imageStore(_16, int(_301 + 3u), uvec4(floatBitsToUint(_286[3].x)));
+        uint _317 = (gl_LocalInvocationIndex * 16u) + 160u;
+        imageStore(_16, int(_317), uvec4(floatBitsToUint(_288[0].x)));
+        imageStore(_16, int(_317 + 1u), uvec4(floatBitsToUint(_290[1].x)));
+        imageStore(_16, int(_317 + 2u), uvec4(floatBitsToUint(_292[2].x)));
+        imageStore(_16, int(_317 + 3u), uvec4(floatBitsToUint(_294[3].x)));
+        mat4x3 _329 = rayQueryGetIntersectionWorldToObjectEXT(_28, bool(1u));
+        mat4x3 _331 = rayQueryGetIntersectionWorldToObjectEXT(_28, bool(1u));
+        mat4x3 _333 = rayQueryGetIntersectionWorldToObjectEXT(_28, bool(1u));
+        mat4x3 _335 = rayQueryGetIntersectionObjectToWorldEXT(_28, bool(1u));
+        mat4x3 _337 = rayQueryGetIntersectionObjectToWorldEXT(_28, bool(1u));
+        mat4x3 _339 = rayQueryGetIntersectionObjectToWorldEXT(_28, bool(1u));
+        uint _345 = (gl_LocalInvocationIndex * 12u) + 123u;
+        imageStore(_17, int(_345), uvec4(floatBitsToUint(_329[0].x)));
+        imageStore(_17, int(_345 + 1u), uvec4(floatBitsToUint(_331[0].y)));
+        imageStore(_17, int(_345 + 2u), uvec4(floatBitsToUint(_333[0].z)));
+        uint _358 = (gl_LocalInvocationIndex * 12u) + 126u;
+        imageStore(_17, int(_358), uvec4(floatBitsToUint(_335[0].x)));
+        imageStore(_17, int(_358 + 1u), uvec4(floatBitsToUint(_337[0].y)));
+        imageStore(_17, int(_358 + 2u), uvec4(floatBitsToUint(_339[0].z)));
+        float _367 = rayQueryGetIntersectionTEXT(_28, bool(1u));
+        imageStore(_15, int((_212 | 43u) + 0u), uvec4(floatBitsToUint(_367)));
     }
-    uint _228 = rayQueryGetIntersectionTypeEXT(_28, bool(1u));
-    if (_228 == 1u)
+    uint _373 = rayQueryGetIntersectionTypeEXT(_28, bool(1u));
+    if (_373 == 1u)
     {
-        imageStore(_14, int(_177 | 13u), uvec4(_178));
-        vec2 _365 = rayQueryGetIntersectionBarycentricsEXT(_28, bool(1u));
-        imageStore(_15, int(_177 | 44u), uvec4(floatBitsToUint(_365.y)));
-        bool _371 = rayQueryGetIntersectionFrontFaceEXT(_28, bool(1u));
-        imageStore(_14, int(_177 | 45u), uvec4(_371 ? 100u : 10u));
+        imageStore(_14, int((_212 | 13u) + 0u), uvec4(_213));
+        vec2 _388 = rayQueryGetIntersectionBarycentricsEXT(_28, bool(1u));
+        imageStore(_15, int((_212 | 44u) + 0u), uvec4(floatBitsToUint(_388.y)));
+        bool _395 = rayQueryGetIntersectionFrontFaceEXT(_28, bool(1u));
+        imageStore(_14, int((_212 | 45u) + 0u), uvec4(_395 ? 100u : 10u));
     }
     else
     {
-        if (_228 == 2u)
+        if (_373 == 2u)
         {
-            imageStore(_14, int(_177 | 14u), uvec4(_179));
+            imageStore(_14, int((_212 | 14u) + 0u), uvec4(_214));
         }
         else
         {
-            imageStore(_14, int(_177 | 15u), uvec4(_180));
+            imageStore(_14, int((_212 | 15u) + 0u), uvec4(_215));
         }
     }
 }
@@ -235,25 +235,23 @@ void main()
 #if 0
 // SPIR-V disassembly
 ; SPIR-V
-; Version: 1.4
+; Version: 1.6
 ; Generator: Unknown(30017); 21022
-; Bound: 411
+; Bound: 441
 ; Schema: 0
 OpCapability Shader
 OpCapability ImageBuffer
 OpCapability RayQueryKHR
 OpCapability RayTraversalPrimitiveCullingKHR
+OpCapability VulkanMemoryModel
 OpCapability RayTracingOpacityMicromapExecutionModeKHR
 OpExtension "SPV_KHR_opacity_micromap"
 OpExtension "SPV_KHR_ray_query"
-OpMemoryModel Logical GLSL450
+OpMemoryModel Logical Vulkan
 OpEntryPoint GLCompute %3 "main" %10 %14 %15 %16 %17 %24 %28
 OpExecutionMode %3 LocalSize 64 1 1
 OpExecutionModeId %3 OpacityMicromapIdKHR %6
 OpName %3 "main"
-OpName %384 "frontier_phi_9.6.ladder"
-OpName %385 "frontier_phi_9.6.ladder"
-OpName %386 "frontier_phi_9.6.ladder"
 OpDecorate %10 DescriptorSet 0
 OpDecorate %10 Binding 0
 OpDecorate %14 DescriptorSet 0
@@ -313,39 +311,40 @@ OpDecorate %24 BuiltIn LocalInvocationIndex
 %95 = OpConstant %11 16
 %99 = OpTypeMatrix %38 4
 %156 = OpConstant %11 12
-%183 = OpConstant %11 9
-%188 = OpConstant %11 10
-%194 = OpConstant %11 11
-%210 = OpTypeVector %31 2
-%214 = OpConstant %11 7
-%221 = OpConstant %11 100
-%223 = OpConstant %11 8
-%232 = OpConstant %11 32
-%236 = OpConstant %11 33
-%240 = OpConstant %11 34
-%244 = OpConstant %11 35
-%249 = OpConstant %11 36
-%255 = OpConstant %11 37
-%260 = OpConstant %11 38
-%280 = OpConstant %11 39
-%282 = OpConstant %11 156
-%296 = OpConstant %11 40
-%298 = OpConstant %11 160
-%324 = OpConstant %11 41
-%326 = OpConstant %11 123
-%337 = OpConstant %11 42
-%339 = OpConstant %11 126
-%351 = OpConstant %11 43
-%361 = OpConstant %31 0.5
-%363 = OpConstant %11 13
-%368 = OpConstant %11 44
-%374 = OpConstant %11 45
-%379 = OpConstant %11 14
-%382 = OpConstant %11 15
+%184 = OpConstant %31 0.5
+%192 = OpTypeVector %31 2
+%196 = OpConstant %11 7
+%203 = OpConstant %11 100
+%204 = OpConstant %11 10
+%206 = OpConstant %11 8
+%218 = OpConstant %11 9
+%230 = OpConstant %11 11
+%243 = OpConstant %11 32
+%248 = OpConstant %11 33
+%253 = OpConstant %11 34
+%258 = OpConstant %11 35
+%264 = OpConstant %11 36
+%271 = OpConstant %11 37
+%277 = OpConstant %11 38
+%298 = OpConstant %11 39
+%300 = OpConstant %11 156
+%314 = OpConstant %11 40
+%316 = OpConstant %11 160
+%342 = OpConstant %11 41
+%344 = OpConstant %11 123
+%355 = OpConstant %11 42
+%357 = OpConstant %11 126
+%369 = OpConstant %11 43
+%377 = OpConstant %11 15
+%381 = OpConstant %11 14
+%385 = OpConstant %11 13
+%391 = OpConstant %11 44
+%398 = OpConstant %11 45
+%401 = OpTypePointer Function %11
 %3 = OpFunction %1 None %2
 %4 = OpLabel
-OpBranch %387
-%387 = OpLabel
+OpBranch %415
+%415 = OpLabel
 %18 = OpLoad %12 %17
 %19 = OpLoad %12 %16
 %20 = OpLoad %12 %15
@@ -356,37 +355,40 @@ OpBranch %387
 %41 = OpCompositeConstruct %38 %33 %35 %37
 OpRayQueryInitializeKHR %28 %22 %29 %30 %39 %40 %41 %42
 %43 = OpRayQueryProceedKHR %5 %28
-OpSelectionMerge %401 None
-OpBranchConditional %43 %389 %388
-%389 = OpLabel
-OpBranch %390
-%390 = OpLabel
-%46 = OpPhi %11 %48 %389 %47 %399
-%49 = OpPhi %11 %48 %389 %50 %399
-%51 = OpPhi %11 %48 %389 %52 %399
+OpSelectionMerge %431 None
+OpBranchConditional %43 %417 %416
+%416 = OpLabel
+%44 = OpShiftLeftLogical %11 %25 %45
+OpBranch %431
+%417 = OpLabel
+OpBranch %418
+%418 = OpLabel
+%46 = OpPhi %11 %48 %417 %47 %428
+%49 = OpPhi %11 %48 %417 %50 %428
+%51 = OpPhi %11 %48 %417 %52 %428
 %53 = OpRayQueryGetIntersectionInstanceIdKHR %11 %28 %48
 %54 = OpShiftLeftLogical %11 %25 %45
 %55 = OpIMul %11 %25 %56
 %58 = OpCompositeConstruct %57 %53 %53 %53 %53
-OpImageWrite %21 %55 %58
+OpImageWrite %21 %55 %58 NonPrivateTexel
 %59 = OpRayQueryGetIntersectionInstanceCustomIndexKHR %11 %28 %48
 %60 = OpBitwiseOr %11 %54 %61
 %62 = OpIMul %11 %25 %56
 %63 = OpIAdd %11 %62 %61
 %64 = OpCompositeConstruct %57 %59 %59 %59 %59
-OpImageWrite %21 %63 %64
+OpImageWrite %21 %63 %64 NonPrivateTexel
 %65 = OpRayQueryGetIntersectionGeometryIndexKHR %11 %28 %48
 %66 = OpBitwiseOr %11 %54 %67
 %68 = OpIMul %11 %25 %56
 %69 = OpIAdd %11 %68 %67
 %70 = OpCompositeConstruct %57 %65 %65 %65 %65
-OpImageWrite %21 %69 %70
+OpImageWrite %21 %69 %70 NonPrivateTexel
 %71 = OpRayQueryGetIntersectionPrimitiveIndexKHR %11 %28 %48
 %72 = OpBitwiseOr %11 %54 %73
 %74 = OpIMul %11 %25 %56
 %75 = OpIAdd %11 %74 %73
 %76 = OpCompositeConstruct %57 %71 %71 %71 %71
-OpImageWrite %21 %75 %76
+OpImageWrite %21 %75 %76 NonPrivateTexel
 %77 = OpRayQueryGetIntersectionObjectRayOriginKHR %38 %28 %48
 %78 = OpCompositeExtract %31 %77 0
 %79 = OpBitwiseOr %11 %54 %80
@@ -394,7 +396,7 @@ OpImageWrite %21 %75 %76
 %82 = OpIAdd %11 %81 %80
 %83 = OpBitcast %11 %78
 %84 = OpCompositeConstruct %57 %83 %83 %83 %83
-OpImageWrite %20 %82 %84
+OpImageWrite %20 %82 %84 NonPrivateTexel
 %85 = OpRayQueryGetIntersectionObjectRayDirectionKHR %38 %28 %48
 %86 = OpCompositeExtract %31 %85 1
 %87 = OpBitwiseOr %11 %54 %88
@@ -402,13 +404,13 @@ OpImageWrite %20 %82 %84
 %90 = OpIAdd %11 %89 %88
 %91 = OpBitcast %11 %86
 %92 = OpCompositeConstruct %57 %91 %91 %91 %91
-OpImageWrite %20 %90 %92
+OpImageWrite %20 %90 %92 NonPrivateTexel
 %93 = OpRayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetKHR %11 %28 %48
 %94 = OpBitwiseOr %11 %54 %95
 %96 = OpIMul %11 %25 %56
 %97 = OpIAdd %11 %96 %95
 %98 = OpCompositeConstruct %57 %93 %93 %93 %93
-OpImageWrite %21 %97 %98
+OpImageWrite %21 %97 %98 NonPrivateTexel
 %100 = OpRayQueryGetIntersectionWorldToObjectKHR %99 %28 %48
 %101 = OpCompositeExtract %31 %100 0 0
 %102 = OpRayQueryGetIntersectionWorldToObjectKHR %99 %28 %48
@@ -432,16 +434,16 @@ OpImageWrite %21 %97 %98
 %120 = OpBitcast %11 %105
 %121 = OpBitcast %11 %107
 %122 = OpCompositeConstruct %57 %118 %118 %118 %118
-OpImageWrite %19 %117 %122
+OpImageWrite %19 %117 %122 NonPrivateTexel
 %123 = OpCompositeConstruct %57 %119 %119 %119 %119
 %124 = OpIAdd %11 %117 %61
-OpImageWrite %19 %124 %123
+OpImageWrite %19 %124 %123 NonPrivateTexel
 %125 = OpCompositeConstruct %57 %120 %120 %120 %120
 %126 = OpIAdd %11 %117 %67
-OpImageWrite %19 %126 %125
+OpImageWrite %19 %126 %125 NonPrivateTexel
 %127 = OpCompositeConstruct %57 %121 %121 %121 %121
 %128 = OpIAdd %11 %117 %73
-OpImageWrite %19 %128 %127
+OpImageWrite %19 %128 %127 NonPrivateTexel
 %129 = OpBitwiseOr %11 %116 %61
 %130 = OpIMul %11 %25 %95
 %131 = OpIAdd %11 %130 %80
@@ -450,16 +452,16 @@ OpImageWrite %19 %128 %127
 %134 = OpBitcast %11 %113
 %135 = OpBitcast %11 %115
 %136 = OpCompositeConstruct %57 %132 %132 %132 %132
-OpImageWrite %19 %131 %136
+OpImageWrite %19 %131 %136 NonPrivateTexel
 %137 = OpCompositeConstruct %57 %133 %133 %133 %133
 %138 = OpIAdd %11 %131 %61
-OpImageWrite %19 %138 %137
+OpImageWrite %19 %138 %137 NonPrivateTexel
 %139 = OpCompositeConstruct %57 %134 %134 %134 %134
 %140 = OpIAdd %11 %131 %67
-OpImageWrite %19 %140 %139
+OpImageWrite %19 %140 %139 NonPrivateTexel
 %141 = OpCompositeConstruct %57 %135 %135 %135 %135
 %142 = OpIAdd %11 %131 %73
-OpImageWrite %19 %142 %141
+OpImageWrite %19 %142 %141 NonPrivateTexel
 %143 = OpRayQueryGetIntersectionWorldToObjectKHR %99 %28 %48
 %144 = OpCompositeExtract %31 %143 0 0
 %145 = OpRayQueryGetIntersectionWorldToObjectKHR %99 %28 %48
@@ -477,297 +479,317 @@ OpImageWrite %19 %142 %141
 %158 = OpBitcast %11 %146
 %159 = OpBitcast %11 %148
 %160 = OpCompositeConstruct %57 %157 %157 %157 %157
-OpImageWrite %18 %155 %160
+OpImageWrite %18 %155 %160 NonPrivateTexel
 %161 = OpCompositeConstruct %57 %158 %158 %158 %158
 %162 = OpIAdd %11 %155 %61
-OpImageWrite %18 %162 %161
+OpImageWrite %18 %162 %161 NonPrivateTexel
 %163 = OpCompositeConstruct %57 %159 %159 %159 %159
 %164 = OpIAdd %11 %155 %67
-OpImageWrite %18 %164 %163
+OpImageWrite %18 %164 %163 NonPrivateTexel
 %165 = OpIMul %11 %25 %156
 %166 = OpIAdd %11 %165 %73
 %167 = OpBitcast %11 %150
 %168 = OpBitcast %11 %152
 %169 = OpBitcast %11 %154
 %170 = OpCompositeConstruct %57 %167 %167 %167 %167
-OpImageWrite %18 %166 %170
+OpImageWrite %18 %166 %170 NonPrivateTexel
 %171 = OpCompositeConstruct %57 %168 %168 %168 %168
 %172 = OpIAdd %11 %166 %61
-OpImageWrite %18 %172 %171
+OpImageWrite %18 %172 %171 NonPrivateTexel
 %173 = OpCompositeConstruct %57 %169 %169 %169 %169
 %174 = OpIAdd %11 %166 %67
-OpImageWrite %18 %174 %173
+OpImageWrite %18 %174 %173 NonPrivateTexel
 %175 = OpRayQueryGetIntersectionTypeKHR %11 %28 %48
 %176 = OpIEqual %5 %175 %48
-OpLoopMerge %400 %399 None
-OpBranch %391
-%391 = OpLabel
-OpSelectionMerge %396 None
-OpBranchConditional %176 %395 %392
-%395 = OpLabel
-%203 = OpIAdd %11 %46 %61
-%204 = OpRayQueryGetIntersectionTKHR %31 %28 %48
-%205 = OpBitwiseOr %11 %54 %45
-%206 = OpIMul %11 %25 %56
-%207 = OpIAdd %11 %206 %45
-%208 = OpBitcast %11 %204
-%209 = OpCompositeConstruct %57 %208 %208 %208 %208
-OpImageWrite %20 %207 %209
-%211 = OpRayQueryGetIntersectionBarycentricsKHR %210 %28 %48
-%212 = OpCompositeExtract %31 %211 1
-%213 = OpBitwiseOr %11 %54 %214
-%215 = OpIMul %11 %25 %56
-%216 = OpIAdd %11 %215 %214
-%217 = OpBitcast %11 %212
-%218 = OpCompositeConstruct %57 %217 %217 %217 %217
-OpImageWrite %20 %216 %218
-%219 = OpRayQueryGetIntersectionFrontFaceKHR %5 %28 %48
-%220 = OpSelect %11 %219 %221 %188
-%222 = OpBitwiseOr %11 %54 %223
-%224 = OpIMul %11 %25 %56
-%225 = OpIAdd %11 %224 %223
-%226 = OpCompositeConstruct %57 %220 %220 %220 %220
-OpImageWrite %21 %225 %226
-OpRayQueryConfirmIntersectionKHR %28
-OpBranch %396
-%392 = OpLabel
-%227 = OpIEqual %5 %175 %61
-OpSelectionMerge %394 None
-OpBranchConditional %227 %393 %394
-%393 = OpLabel
-%357 = OpRayQueryGetIntersectionCandidateAABBOpaqueKHR %5 %28
-%358 = OpLogicalNot %5 %357
-%359 = OpSelect %11 %358 %61 %48
-%354 = OpIAdd %11 %359 %49
-%360 = OpBitwiseXor %11 %359 %61
-%355 = OpIAdd %11 %360 %51
-OpRayQueryGenerateIntersectionKHR %28 %361
-OpBranch %394
-%394 = OpLabel
-%384 = OpPhi %11 %46 %393 %46 %392
-%385 = OpPhi %11 %354 %393 %49 %392
-%386 = OpPhi %11 %355 %393 %51 %392
-OpBranch %396
-%396 = OpLabel
-%47 = OpPhi %11 %203 %395 %384 %394
-%50 = OpPhi %11 %49 %395 %385 %394
-%52 = OpPhi %11 %51 %395 %386 %394
-%356 = OpIEqual %5 %47 %80
-OpSelectionMerge %398 None
-OpBranchConditional %356 %397 %398
-%397 = OpLabel
-OpRayQueryTerminateKHR %28
-OpBranch %398
-%398 = OpLabel
-OpBranch %399
-%399 = OpLabel
-%377 = OpRayQueryProceedKHR %5 %28
-OpBranchConditional %377 %390 %400
-%400 = OpLabel
-OpBranch %401
-%388 = OpLabel
-%44 = OpShiftLeftLogical %11 %25 %45
-OpBranch %401
-%401 = OpLabel
-%177 = OpPhi %11 %44 %388 %54 %400
-%178 = OpPhi %11 %48 %388 %47 %400
-%179 = OpPhi %11 %48 %388 %50 %400
-%180 = OpPhi %11 %48 %388 %52 %400
-%181 = OpRayQueryGetRayFlagsKHR %11 %28
-%182 = OpBitwiseOr %11 %177 %183
-%184 = OpCompositeConstruct %57 %181 %181 %181 %181
-OpImageWrite %21 %182 %184
-%185 = OpRayQueryGetWorldRayOriginKHR %38 %28
-%186 = OpCompositeExtract %31 %185 0
-%187 = OpBitwiseOr %11 %177 %188
-%189 = OpBitcast %11 %186
-%190 = OpCompositeConstruct %57 %189 %189 %189 %189
-OpImageWrite %20 %187 %190
-%191 = OpRayQueryGetWorldRayDirectionKHR %38 %28
-%192 = OpCompositeExtract %31 %191 1
-%193 = OpBitwiseOr %11 %177 %194
-%195 = OpBitcast %11 %192
-%196 = OpCompositeConstruct %57 %195 %195 %195 %195
-OpImageWrite %20 %193 %196
-%197 = OpRayQueryGetRayTMinKHR %31 %28
-%198 = OpBitwiseOr %11 %177 %156
-%199 = OpBitcast %11 %197
+OpLoopMerge %429 %428 None
+OpBranch %419
+%419 = OpLabel
+OpSelectionMerge %425 None
+OpBranchConditional %176 %424 %420
+%420 = OpLabel
+%177 = OpIEqual %5 %175 %61
+OpSelectionMerge %423 None
+OpBranchConditional %177 %422 %421
+%421 = OpLabel
+OpBranch %423
+%422 = OpLabel
+%178 = OpRayQueryGetIntersectionCandidateAABBOpaqueKHR %5 %28
+%179 = OpLogicalNot %5 %178
+%180 = OpSelect %11 %179 %61 %48
+%181 = OpIAdd %11 %180 %49
+%182 = OpBitwiseXor %11 %180 %61
+%183 = OpIAdd %11 %182 %51
+OpRayQueryGenerateIntersectionKHR %28 %184
+OpBranch %423
+%423 = OpLabel
+%412 = OpPhi %11 %46 %422 %46 %421
+%413 = OpPhi %11 %181 %422 %49 %421
+%414 = OpPhi %11 %183 %422 %51 %421
+OpBranch %425
+%424 = OpLabel
+%185 = OpIAdd %11 %46 %61
+%186 = OpRayQueryGetIntersectionTKHR %31 %28 %48
+%187 = OpBitwiseOr %11 %54 %45
+%188 = OpIMul %11 %25 %56
+%189 = OpIAdd %11 %188 %45
+%190 = OpBitcast %11 %186
+%191 = OpCompositeConstruct %57 %190 %190 %190 %190
+OpImageWrite %20 %189 %191 NonPrivateTexel
+%193 = OpRayQueryGetIntersectionBarycentricsKHR %192 %28 %48
+%194 = OpCompositeExtract %31 %193 1
+%195 = OpBitwiseOr %11 %54 %196
+%197 = OpIMul %11 %25 %56
+%198 = OpIAdd %11 %197 %196
+%199 = OpBitcast %11 %194
 %200 = OpCompositeConstruct %57 %199 %199 %199 %199
-OpImageWrite %20 %198 %200
-%201 = OpRayQueryGetIntersectionTypeKHR %11 %28 %61
-%202 = OpIEqual %5 %201 %48
-OpSelectionMerge %403 None
-OpBranchConditional %202 %403 %402
-%402 = OpLabel
-%230 = OpRayQueryGetIntersectionInstanceIdKHR %11 %28 %61
-%231 = OpBitwiseOr %11 %177 %232
-%233 = OpCompositeConstruct %57 %230 %230 %230 %230
-OpImageWrite %21 %231 %233
-%234 = OpRayQueryGetIntersectionInstanceCustomIndexKHR %11 %28 %61
-%235 = OpBitwiseOr %11 %177 %236
-%237 = OpCompositeConstruct %57 %234 %234 %234 %234
-OpImageWrite %21 %235 %237
-%238 = OpRayQueryGetIntersectionGeometryIndexKHR %11 %28 %61
-%239 = OpBitwiseOr %11 %177 %240
-%241 = OpCompositeConstruct %57 %238 %238 %238 %238
-OpImageWrite %21 %239 %241
-%242 = OpRayQueryGetIntersectionPrimitiveIndexKHR %11 %28 %61
-%243 = OpBitwiseOr %11 %177 %244
-%245 = OpCompositeConstruct %57 %242 %242 %242 %242
-OpImageWrite %21 %243 %245
-%246 = OpRayQueryGetIntersectionObjectRayOriginKHR %38 %28 %61
-%247 = OpCompositeExtract %31 %246 0
-%248 = OpBitwiseOr %11 %177 %249
-%250 = OpBitcast %11 %247
-%251 = OpCompositeConstruct %57 %250 %250 %250 %250
-OpImageWrite %20 %248 %251
-%252 = OpRayQueryGetIntersectionObjectRayDirectionKHR %38 %28 %61
-%253 = OpCompositeExtract %31 %252 1
-%254 = OpBitwiseOr %11 %177 %255
-%256 = OpBitcast %11 %253
-%257 = OpCompositeConstruct %57 %256 %256 %256 %256
-OpImageWrite %20 %254 %257
-%258 = OpRayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetKHR %11 %28 %61
-%259 = OpBitwiseOr %11 %177 %260
-%261 = OpCompositeConstruct %57 %258 %258 %258 %258
-OpImageWrite %21 %259 %261
-%262 = OpRayQueryGetIntersectionWorldToObjectKHR %99 %28 %61
-%263 = OpCompositeExtract %31 %262 0 0
-%264 = OpRayQueryGetIntersectionWorldToObjectKHR %99 %28 %61
-%265 = OpCompositeExtract %31 %264 1 0
-%266 = OpRayQueryGetIntersectionWorldToObjectKHR %99 %28 %61
-%267 = OpCompositeExtract %31 %266 2 0
-%268 = OpRayQueryGetIntersectionWorldToObjectKHR %99 %28 %61
-%269 = OpCompositeExtract %31 %268 3 0
-%270 = OpRayQueryGetIntersectionObjectToWorldKHR %99 %28 %61
-%271 = OpCompositeExtract %31 %270 0 0
-%272 = OpRayQueryGetIntersectionObjectToWorldKHR %99 %28 %61
-%273 = OpCompositeExtract %31 %272 1 0
-%274 = OpRayQueryGetIntersectionObjectToWorldKHR %99 %28 %61
-%275 = OpCompositeExtract %31 %274 2 0
-%276 = OpRayQueryGetIntersectionObjectToWorldKHR %99 %28 %61
-%277 = OpCompositeExtract %31 %276 3 0
-%278 = OpShiftLeftLogical %11 %25 %67
-%279 = OpIAdd %11 %278 %280
-%281 = OpIMul %11 %25 %95
-%283 = OpIAdd %11 %281 %282
-%284 = OpBitcast %11 %263
-%285 = OpBitcast %11 %265
-%286 = OpBitcast %11 %267
-%287 = OpBitcast %11 %269
-%288 = OpCompositeConstruct %57 %284 %284 %284 %284
-OpImageWrite %19 %283 %288
-%289 = OpCompositeConstruct %57 %285 %285 %285 %285
-%290 = OpIAdd %11 %283 %61
-OpImageWrite %19 %290 %289
-%291 = OpCompositeConstruct %57 %286 %286 %286 %286
-%292 = OpIAdd %11 %283 %67
-OpImageWrite %19 %292 %291
-%293 = OpCompositeConstruct %57 %287 %287 %287 %287
-%294 = OpIAdd %11 %283 %73
-OpImageWrite %19 %294 %293
-%295 = OpIAdd %11 %278 %296
-%297 = OpIMul %11 %25 %95
-%299 = OpIAdd %11 %297 %298
-%300 = OpBitcast %11 %271
-%301 = OpBitcast %11 %273
-%302 = OpBitcast %11 %275
-%303 = OpBitcast %11 %277
-%304 = OpCompositeConstruct %57 %300 %300 %300 %300
-OpImageWrite %19 %299 %304
-%305 = OpCompositeConstruct %57 %301 %301 %301 %301
-%306 = OpIAdd %11 %299 %61
-OpImageWrite %19 %306 %305
-%307 = OpCompositeConstruct %57 %302 %302 %302 %302
-%308 = OpIAdd %11 %299 %67
-OpImageWrite %19 %308 %307
-%309 = OpCompositeConstruct %57 %303 %303 %303 %303
-%310 = OpIAdd %11 %299 %73
-OpImageWrite %19 %310 %309
-%311 = OpRayQueryGetIntersectionWorldToObjectKHR %99 %28 %61
-%312 = OpCompositeExtract %31 %311 0 0
-%313 = OpRayQueryGetIntersectionWorldToObjectKHR %99 %28 %61
-%314 = OpCompositeExtract %31 %313 0 1
-%315 = OpRayQueryGetIntersectionWorldToObjectKHR %99 %28 %61
-%316 = OpCompositeExtract %31 %315 0 2
-%317 = OpRayQueryGetIntersectionObjectToWorldKHR %99 %28 %61
-%318 = OpCompositeExtract %31 %317 0 0
-%319 = OpRayQueryGetIntersectionObjectToWorldKHR %99 %28 %61
-%320 = OpCompositeExtract %31 %319 0 1
-%321 = OpRayQueryGetIntersectionObjectToWorldKHR %99 %28 %61
-%322 = OpCompositeExtract %31 %321 0 2
-%323 = OpIAdd %11 %278 %324
-%325 = OpIMul %11 %25 %156
-%327 = OpIAdd %11 %325 %326
-%328 = OpBitcast %11 %312
-%329 = OpBitcast %11 %314
-%330 = OpBitcast %11 %316
-%331 = OpCompositeConstruct %57 %328 %328 %328 %328
-OpImageWrite %18 %327 %331
-%332 = OpCompositeConstruct %57 %329 %329 %329 %329
-%333 = OpIAdd %11 %327 %61
-OpImageWrite %18 %333 %332
-%334 = OpCompositeConstruct %57 %330 %330 %330 %330
-%335 = OpIAdd %11 %327 %67
-OpImageWrite %18 %335 %334
-%336 = OpIAdd %11 %278 %337
-%338 = OpIMul %11 %25 %156
-%340 = OpIAdd %11 %338 %339
-%341 = OpBitcast %11 %318
-%342 = OpBitcast %11 %320
-%343 = OpBitcast %11 %322
-%344 = OpCompositeConstruct %57 %341 %341 %341 %341
-OpImageWrite %18 %340 %344
-%345 = OpCompositeConstruct %57 %342 %342 %342 %342
-%346 = OpIAdd %11 %340 %61
-OpImageWrite %18 %346 %345
-%347 = OpCompositeConstruct %57 %343 %343 %343 %343
-%348 = OpIAdd %11 %340 %67
-OpImageWrite %18 %348 %347
-%349 = OpRayQueryGetIntersectionTKHR %31 %28 %61
-%350 = OpBitwiseOr %11 %177 %351
-%352 = OpBitcast %11 %349
-%353 = OpCompositeConstruct %57 %352 %352 %352 %352
-OpImageWrite %20 %350 %353
-OpBranch %403
-%403 = OpLabel
-%228 = OpRayQueryGetIntersectionTypeKHR %11 %28 %61
-%229 = OpIEqual %5 %228 %61
-OpSelectionMerge %409 None
-OpBranchConditional %229 %408 %404
-%408 = OpLabel
-%362 = OpBitwiseOr %11 %177 %363
-%364 = OpCompositeConstruct %57 %178 %178 %178 %178
-OpImageWrite %21 %362 %364
-%365 = OpRayQueryGetIntersectionBarycentricsKHR %210 %28 %61
-%366 = OpCompositeExtract %31 %365 1
-%367 = OpBitwiseOr %11 %177 %368
-%369 = OpBitcast %11 %366
-%370 = OpCompositeConstruct %57 %369 %369 %369 %369
-OpImageWrite %20 %367 %370
-%371 = OpRayQueryGetIntersectionFrontFaceKHR %5 %28 %61
-%372 = OpSelect %11 %371 %221 %188
-%373 = OpBitwiseOr %11 %177 %374
-%375 = OpCompositeConstruct %57 %372 %372 %372 %372
-OpImageWrite %21 %373 %375
-OpBranch %409
-%404 = OpLabel
-%376 = OpIEqual %5 %228 %67
-OpSelectionMerge %407 None
-OpBranchConditional %376 %406 %405
-%406 = OpLabel
-%378 = OpBitwiseOr %11 %177 %379
-%380 = OpCompositeConstruct %57 %179 %179 %179 %179
-OpImageWrite %21 %378 %380
-OpBranch %407
-%405 = OpLabel
-%381 = OpBitwiseOr %11 %177 %382
-%383 = OpCompositeConstruct %57 %180 %180 %180 %180
-OpImageWrite %21 %381 %383
-OpBranch %407
-%407 = OpLabel
-OpBranch %409
-%409 = OpLabel
+OpImageWrite %20 %198 %200 NonPrivateTexel
+%201 = OpRayQueryGetIntersectionFrontFaceKHR %5 %28 %48
+%202 = OpSelect %11 %201 %203 %204
+%205 = OpBitwiseOr %11 %54 %206
+%207 = OpIMul %11 %25 %56
+%208 = OpIAdd %11 %207 %206
+%209 = OpCompositeConstruct %57 %202 %202 %202 %202
+OpImageWrite %21 %208 %209 NonPrivateTexel
+OpRayQueryConfirmIntersectionKHR %28
+OpBranch %425
+%425 = OpLabel
+%47 = OpPhi %11 %185 %424 %412 %423
+%50 = OpPhi %11 %49 %424 %413 %423
+%52 = OpPhi %11 %51 %424 %414 %423
+%210 = OpIEqual %5 %47 %80
+OpSelectionMerge %427 None
+OpBranchConditional %210 %426 %427
+%426 = OpLabel
+OpRayQueryTerminateKHR %28
+OpBranch %427
+%427 = OpLabel
+OpBranch %428
+%428 = OpLabel
+%211 = OpRayQueryProceedKHR %5 %28
+OpBranchConditional %211 %418 %429
+%429 = OpLabel
+OpBranch %430
+%430 = OpLabel
+OpBranch %431
+%431 = OpLabel
+%212 = OpPhi %11 %54 %430 %44 %416
+%213 = OpPhi %11 %47 %430 %48 %416
+%214 = OpPhi %11 %50 %430 %48 %416
+%215 = OpPhi %11 %52 %430 %48 %416
+%216 = OpRayQueryGetRayFlagsKHR %11 %28
+%217 = OpBitwiseOr %11 %212 %218
+%219 = OpIAdd %11 %217 %48
+%220 = OpCompositeConstruct %57 %216 %216 %216 %216
+OpImageWrite %21 %219 %220 NonPrivateTexel
+%221 = OpRayQueryGetWorldRayOriginKHR %38 %28
+%222 = OpCompositeExtract %31 %221 0
+%223 = OpBitwiseOr %11 %212 %204
+%224 = OpIAdd %11 %223 %48
+%225 = OpBitcast %11 %222
+%226 = OpCompositeConstruct %57 %225 %225 %225 %225
+OpImageWrite %20 %224 %226 NonPrivateTexel
+%227 = OpRayQueryGetWorldRayDirectionKHR %38 %28
+%228 = OpCompositeExtract %31 %227 1
+%229 = OpBitwiseOr %11 %212 %230
+%231 = OpIAdd %11 %229 %48
+%232 = OpBitcast %11 %228
+%233 = OpCompositeConstruct %57 %232 %232 %232 %232
+OpImageWrite %20 %231 %233 NonPrivateTexel
+%234 = OpRayQueryGetRayTMinKHR %31 %28
+%235 = OpBitwiseOr %11 %212 %156
+%236 = OpIAdd %11 %235 %48
+%237 = OpBitcast %11 %234
+%238 = OpCompositeConstruct %57 %237 %237 %237 %237
+OpImageWrite %20 %236 %238 NonPrivateTexel
+%239 = OpRayQueryGetIntersectionTypeKHR %11 %28 %61
+%240 = OpIEqual %5 %239 %48
+OpSelectionMerge %433 None
+OpBranchConditional %240 %433 %432
+%432 = OpLabel
+%241 = OpRayQueryGetIntersectionInstanceIdKHR %11 %28 %61
+%242 = OpBitwiseOr %11 %212 %243
+%244 = OpIAdd %11 %242 %48
+%245 = OpCompositeConstruct %57 %241 %241 %241 %241
+OpImageWrite %21 %244 %245 NonPrivateTexel
+%246 = OpRayQueryGetIntersectionInstanceCustomIndexKHR %11 %28 %61
+%247 = OpBitwiseOr %11 %212 %248
+%249 = OpIAdd %11 %247 %48
+%250 = OpCompositeConstruct %57 %246 %246 %246 %246
+OpImageWrite %21 %249 %250 NonPrivateTexel
+%251 = OpRayQueryGetIntersectionGeometryIndexKHR %11 %28 %61
+%252 = OpBitwiseOr %11 %212 %253
+%254 = OpIAdd %11 %252 %48
+%255 = OpCompositeConstruct %57 %251 %251 %251 %251
+OpImageWrite %21 %254 %255 NonPrivateTexel
+%256 = OpRayQueryGetIntersectionPrimitiveIndexKHR %11 %28 %61
+%257 = OpBitwiseOr %11 %212 %258
+%259 = OpIAdd %11 %257 %48
+%260 = OpCompositeConstruct %57 %256 %256 %256 %256
+OpImageWrite %21 %259 %260 NonPrivateTexel
+%261 = OpRayQueryGetIntersectionObjectRayOriginKHR %38 %28 %61
+%262 = OpCompositeExtract %31 %261 0
+%263 = OpBitwiseOr %11 %212 %264
+%265 = OpIAdd %11 %263 %48
+%266 = OpBitcast %11 %262
+%267 = OpCompositeConstruct %57 %266 %266 %266 %266
+OpImageWrite %20 %265 %267 NonPrivateTexel
+%268 = OpRayQueryGetIntersectionObjectRayDirectionKHR %38 %28 %61
+%269 = OpCompositeExtract %31 %268 1
+%270 = OpBitwiseOr %11 %212 %271
+%272 = OpIAdd %11 %270 %48
+%273 = OpBitcast %11 %269
+%274 = OpCompositeConstruct %57 %273 %273 %273 %273
+OpImageWrite %20 %272 %274 NonPrivateTexel
+%275 = OpRayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetKHR %11 %28 %61
+%276 = OpBitwiseOr %11 %212 %277
+%278 = OpIAdd %11 %276 %48
+%279 = OpCompositeConstruct %57 %275 %275 %275 %275
+OpImageWrite %21 %278 %279 NonPrivateTexel
+%280 = OpRayQueryGetIntersectionWorldToObjectKHR %99 %28 %61
+%281 = OpCompositeExtract %31 %280 0 0
+%282 = OpRayQueryGetIntersectionWorldToObjectKHR %99 %28 %61
+%283 = OpCompositeExtract %31 %282 1 0
+%284 = OpRayQueryGetIntersectionWorldToObjectKHR %99 %28 %61
+%285 = OpCompositeExtract %31 %284 2 0
+%286 = OpRayQueryGetIntersectionWorldToObjectKHR %99 %28 %61
+%287 = OpCompositeExtract %31 %286 3 0
+%288 = OpRayQueryGetIntersectionObjectToWorldKHR %99 %28 %61
+%289 = OpCompositeExtract %31 %288 0 0
+%290 = OpRayQueryGetIntersectionObjectToWorldKHR %99 %28 %61
+%291 = OpCompositeExtract %31 %290 1 0
+%292 = OpRayQueryGetIntersectionObjectToWorldKHR %99 %28 %61
+%293 = OpCompositeExtract %31 %292 2 0
+%294 = OpRayQueryGetIntersectionObjectToWorldKHR %99 %28 %61
+%295 = OpCompositeExtract %31 %294 3 0
+%296 = OpShiftLeftLogical %11 %25 %67
+%297 = OpIAdd %11 %296 %298
+%299 = OpIMul %11 %25 %95
+%301 = OpIAdd %11 %299 %300
+%302 = OpBitcast %11 %281
+%303 = OpBitcast %11 %283
+%304 = OpBitcast %11 %285
+%305 = OpBitcast %11 %287
+%306 = OpCompositeConstruct %57 %302 %302 %302 %302
+OpImageWrite %19 %301 %306 NonPrivateTexel
+%307 = OpCompositeConstruct %57 %303 %303 %303 %303
+%308 = OpIAdd %11 %301 %61
+OpImageWrite %19 %308 %307 NonPrivateTexel
+%309 = OpCompositeConstruct %57 %304 %304 %304 %304
+%310 = OpIAdd %11 %301 %67
+OpImageWrite %19 %310 %309 NonPrivateTexel
+%311 = OpCompositeConstruct %57 %305 %305 %305 %305
+%312 = OpIAdd %11 %301 %73
+OpImageWrite %19 %312 %311 NonPrivateTexel
+%313 = OpIAdd %11 %296 %314
+%315 = OpIMul %11 %25 %95
+%317 = OpIAdd %11 %315 %316
+%318 = OpBitcast %11 %289
+%319 = OpBitcast %11 %291
+%320 = OpBitcast %11 %293
+%321 = OpBitcast %11 %295
+%322 = OpCompositeConstruct %57 %318 %318 %318 %318
+OpImageWrite %19 %317 %322 NonPrivateTexel
+%323 = OpCompositeConstruct %57 %319 %319 %319 %319
+%324 = OpIAdd %11 %317 %61
+OpImageWrite %19 %324 %323 NonPrivateTexel
+%325 = OpCompositeConstruct %57 %320 %320 %320 %320
+%326 = OpIAdd %11 %317 %67
+OpImageWrite %19 %326 %325 NonPrivateTexel
+%327 = OpCompositeConstruct %57 %321 %321 %321 %321
+%328 = OpIAdd %11 %317 %73
+OpImageWrite %19 %328 %327 NonPrivateTexel
+%329 = OpRayQueryGetIntersectionWorldToObjectKHR %99 %28 %61
+%330 = OpCompositeExtract %31 %329 0 0
+%331 = OpRayQueryGetIntersectionWorldToObjectKHR %99 %28 %61
+%332 = OpCompositeExtract %31 %331 0 1
+%333 = OpRayQueryGetIntersectionWorldToObjectKHR %99 %28 %61
+%334 = OpCompositeExtract %31 %333 0 2
+%335 = OpRayQueryGetIntersectionObjectToWorldKHR %99 %28 %61
+%336 = OpCompositeExtract %31 %335 0 0
+%337 = OpRayQueryGetIntersectionObjectToWorldKHR %99 %28 %61
+%338 = OpCompositeExtract %31 %337 0 1
+%339 = OpRayQueryGetIntersectionObjectToWorldKHR %99 %28 %61
+%340 = OpCompositeExtract %31 %339 0 2
+%341 = OpIAdd %11 %296 %342
+%343 = OpIMul %11 %25 %156
+%345 = OpIAdd %11 %343 %344
+%346 = OpBitcast %11 %330
+%347 = OpBitcast %11 %332
+%348 = OpBitcast %11 %334
+%349 = OpCompositeConstruct %57 %346 %346 %346 %346
+OpImageWrite %18 %345 %349 NonPrivateTexel
+%350 = OpCompositeConstruct %57 %347 %347 %347 %347
+%351 = OpIAdd %11 %345 %61
+OpImageWrite %18 %351 %350 NonPrivateTexel
+%352 = OpCompositeConstruct %57 %348 %348 %348 %348
+%353 = OpIAdd %11 %345 %67
+OpImageWrite %18 %353 %352 NonPrivateTexel
+%354 = OpIAdd %11 %296 %355
+%356 = OpIMul %11 %25 %156
+%358 = OpIAdd %11 %356 %357
+%359 = OpBitcast %11 %336
+%360 = OpBitcast %11 %338
+%361 = OpBitcast %11 %340
+%362 = OpCompositeConstruct %57 %359 %359 %359 %359
+OpImageWrite %18 %358 %362 NonPrivateTexel
+%363 = OpCompositeConstruct %57 %360 %360 %360 %360
+%364 = OpIAdd %11 %358 %61
+OpImageWrite %18 %364 %363 NonPrivateTexel
+%365 = OpCompositeConstruct %57 %361 %361 %361 %361
+%366 = OpIAdd %11 %358 %67
+OpImageWrite %18 %366 %365 NonPrivateTexel
+%367 = OpRayQueryGetIntersectionTKHR %31 %28 %61
+%368 = OpBitwiseOr %11 %212 %369
+%370 = OpIAdd %11 %368 %48
+%371 = OpBitcast %11 %367
+%372 = OpCompositeConstruct %57 %371 %371 %371 %371
+OpImageWrite %20 %370 %372 NonPrivateTexel
+OpBranch %433
+%433 = OpLabel
+%373 = OpRayQueryGetIntersectionTypeKHR %11 %28 %61
+%374 = OpIEqual %5 %373 %61
+OpSelectionMerge %439 None
+OpBranchConditional %374 %438 %434
+%434 = OpLabel
+%375 = OpIEqual %5 %373 %67
+OpSelectionMerge %437 None
+OpBranchConditional %375 %436 %435
+%435 = OpLabel
+%376 = OpBitwiseOr %11 %212 %377
+%378 = OpIAdd %11 %376 %48
+%379 = OpCompositeConstruct %57 %215 %215 %215 %215
+OpImageWrite %21 %378 %379 NonPrivateTexel
+OpBranch %437
+%436 = OpLabel
+%380 = OpBitwiseOr %11 %212 %381
+%382 = OpIAdd %11 %380 %48
+%383 = OpCompositeConstruct %57 %214 %214 %214 %214
+OpImageWrite %21 %382 %383 NonPrivateTexel
+OpBranch %437
+%437 = OpLabel
+OpBranch %439
+%438 = OpLabel
+%384 = OpBitwiseOr %11 %212 %385
+%386 = OpIAdd %11 %384 %48
+%387 = OpCompositeConstruct %57 %213 %213 %213 %213
+OpImageWrite %21 %386 %387 NonPrivateTexel
+%388 = OpRayQueryGetIntersectionBarycentricsKHR %192 %28 %61
+%389 = OpCompositeExtract %31 %388 1
+%390 = OpBitwiseOr %11 %212 %391
+%392 = OpIAdd %11 %390 %48
+%393 = OpBitcast %11 %389
+%394 = OpCompositeConstruct %57 %393 %393 %393 %393
+OpImageWrite %20 %392 %394 NonPrivateTexel
+%395 = OpRayQueryGetIntersectionFrontFaceKHR %5 %28 %61
+%396 = OpSelect %11 %395 %203 %204
+%397 = OpBitwiseOr %11 %212 %398
+%399 = OpIAdd %11 %397 %48
+%400 = OpCompositeConstruct %57 %396 %396 %396 %396
+OpImageWrite %21 %399 %400 NonPrivateTexel
+OpBranch %439
+%439 = OpLabel
+OpBranch %440
+%440 = OpLabel
 OpReturn
 OpFunctionEnd
 #endif

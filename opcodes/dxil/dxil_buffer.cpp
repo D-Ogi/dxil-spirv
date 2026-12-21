@@ -519,7 +519,7 @@ static BufferAccessInfo build_buffer_access(Converter::Impl &impl, const llvm::C
                                             unsigned operand_offset,
                                             spv::Id index_offset_id,
                                             const llvm::Type *data_type,
-                                            uint32_t vecsize)
+                                            uint32_t vecsize, bool external_alignment_signal)
 {
 	auto &builder = impl.builder();
 	spv::Id image_id = impl.get_id_for_value(instruction->getOperand(1));
@@ -536,10 +536,18 @@ static BufferAccessInfo build_buffer_access(Converter::Impl &impl, const llvm::C
 	                           (meta.exact_size_id || (meta.stride >= range_alignment && (meta.stride & (range_alignment - 1)))) &&
 	                           impl.execution_mode_meta.native_16bit_operations && type_is_16bit(data_type);
 
+	// If we have conservative vectorization, we cannot infer higher alignment than reality.
+	// Otherwise, implementation must assume that scalar base pointer is possible.
+	bool block_vectorization = impl.options.conservative_ssbo_vectorization && meta.force_scalar_alignment &&
+	                           !external_alignment_signal;
+
 	if (meta.kind == DXIL::ResourceKind::RawBuffer)
 	{
-		// For raw buffers, the index is in bytes.
-		raw_vecsize = raw_access_byte_address_vectorize(impl, data_type, instruction->getOperand(2 + operand_offset), vecsize);
+		if (!block_vectorization)
+		{
+			// For raw buffers, the index is in bytes.
+			raw_vecsize = raw_access_byte_address_vectorize(impl, data_type, instruction->getOperand(2 + operand_offset), vecsize);
+		}
 
 		// If we emulate with texel buffers we will never observe the u32 wrapping, so insert that manually.
 		// We are not required to implement the wrapping per component as our test coverage demonstrates,
@@ -554,13 +562,16 @@ static BufferAccessInfo build_buffer_access(Converter::Impl &impl, const llvm::C
 	}
 	else if (meta.kind == DXIL::ResourceKind::StructuredBuffer)
 	{
-		raw_vecsize = raw_access_structured_vectorize(
-			impl, data_type,
-			instruction->getOperand(2 + operand_offset),
-		    meta.stride,
-			instruction->getOperand(3 + operand_offset),
-			vecsize,
-			meta.storage == spv::StorageClassPhysicalStorageBuffer);
+		if (!block_vectorization)
+		{
+			raw_vecsize = raw_access_structured_vectorize(
+				impl, data_type,
+				instruction->getOperand(2 + operand_offset),
+				meta.stride,
+				instruction->getOperand(3 + operand_offset),
+				vecsize,
+				meta.storage == spv::StorageClassPhysicalStorageBuffer);
+		}
 
 		index_id = build_structured_index(
 			impl,
@@ -753,7 +764,7 @@ static spv::Id build_vectorized_physical_load_store_access(Converter::Impl &impl
 
 	if (can_vectorize)
 	{
-		auto access = build_buffer_access(impl, instruction, 0, 0, element_type, vecsize);
+		auto access = build_buffer_access(impl, instruction, 0, 0, element_type, vecsize, true);
 		// The pointer type uses a stride of vecsize elements. An index in other units
 		// addresses the wrong element, so use raw pointer arithmetic instead.
 		if (access.raw_vec_size != vecsize)
@@ -765,8 +776,7 @@ static spv::Id build_vectorized_physical_load_store_access(Converter::Impl &impl
 }
 
 static bool emit_physical_buffer_load_instruction(Converter::Impl &impl, const llvm::CallInst *instruction,
-                                                  const Converter::Impl::PhysicalPointerMeta &ptr_meta,
-                                                  const ReferenceVkMemoryModel &vkmm,
+                                                  const Converter::Impl::ResourceMeta &meta,
                                                   uint32_t vecsize, uint32_t alignment = 0,
                                                   bool is_vector = false)
 {
@@ -792,7 +802,7 @@ static bool emit_physical_buffer_load_instruction(Converter::Impl &impl, const l
 	// Fixup broken DXIL.
 	alignment = std::max<uint32_t>(alignment, scalar_alignment);
 
-	auto tmp_ptr_meta = ptr_meta;
+	auto tmp_ptr_meta = meta.physical_pointer_meta;
 	tmp_ptr_meta.stride = array_id ? vecsize * scalar_alignment : 0;
 	spv::Id ptr_type_id = impl.get_physical_pointer_block_type(physical_type_id, tmp_ptr_meta);
 
@@ -801,6 +811,10 @@ static bool emit_physical_buffer_load_instruction(Converter::Impl &impl, const l
 		alignment = std::max<uint32_t>(alignment, tmp_ptr_meta.stride);
 		alignment = std::min<uint32_t>(alignment, 16);
 	}
+
+	// Handle misaligned SRV/UAV root descriptors
+	if (meta.force_scalar_alignment)
+		alignment = scalar_alignment;
 
 	spv::Id u64_ptr_id;
 	if (array_id)
@@ -826,9 +840,9 @@ static bool emit_physical_buffer_load_instruction(Converter::Impl &impl, const l
 	load_op->add_id(chain_op->id);
 	load_op->add_literal(spv::MemoryAccessAlignedMask);
 	load_op->add_literal(alignment);
-	add_vkmm_access_qualifiers(impl, load_op, vkmm);
+	add_vkmm_access_qualifiers(impl, load_op, meta.vkmm);
 
-	impl.add(load_op, ptr_meta.rov);
+	impl.add(load_op, meta.physical_pointer_meta.rov);
 
 	spv::Id loaded_id = load_op->id;
 
@@ -845,8 +859,15 @@ static bool emit_physical_buffer_load_instruction(Converter::Impl &impl, const l
 
 	impl.rewrite_value(instruction, loaded_id);
 
+	// Sparse feedback for root descriptors is always undefined.
+	auto &access_meta = impl.llvm_composite_meta[instruction];
+	if (is_vector)
+		access_meta.access_mask_is_undef = 0x2;
+	else
+		access_meta.access_mask_is_undef = 0x10;
+
 	if (vecsize == 1 || is_vector)
-		impl.llvm_composite_meta[instruction].forced_composite = false;
+		access_meta.forced_composite = false;
 
 	return true;
 }
@@ -969,6 +990,9 @@ static RawAccessChain emit_raw_access_chain(Converter::Impl &impl, const Convert
 		}
 	}
 
+	if (meta.force_scalar_alignment)
+		raw.alignment = 1;
+
 	raw.alignment *= scalar_size;
 	raw.component_type_id = raw_component_type_id;
 	raw.vector_type_id = vec_type;
@@ -1077,17 +1101,11 @@ bool emit_buffer_load_instruction(Converter::Impl &impl, const llvm::CallInst *i
 
 	if (meta.storage == spv::StorageClassPhysicalStorageBuffer)
 	{
-		if (sparse)
-		{
-			LOGE("Cannot use BDA and sparse feedback. >:(\n");
-			return false;
-		}
-
 		// We don't know more about alignment in SM 5.1 BufferStore.
 		// We know the type must be 32-bit however ...
 		// Might be possible to do some fancy analysis to deduce a better alignment.
 
-		return emit_physical_buffer_load_instruction(impl, instruction, meta.physical_pointer_meta, meta.vkmm,
+		return emit_physical_buffer_load_instruction(impl, instruction, meta,
 		                                             vecsize, 4, is_vector);
 	}
 
@@ -1100,7 +1118,7 @@ bool emit_buffer_load_instruction(Converter::Impl &impl, const llvm::CallInst *i
 	bool is_typed = meta.kind == DXIL::ResourceKind::TypedBuffer;
 	auto access = build_buffer_access(impl, instruction, 0, meta.index_offset_id,
 	                                  element_type,
-	                                  vecsize);
+	                                  vecsize, false);
 
 	auto width = get_buffer_access_bits_per_component(impl, meta.storage, element_type);
 	RawType raw_type = element_type->getTypeID() == llvm::Type::TypeID::DoubleTyID ?
@@ -1151,8 +1169,9 @@ bool emit_buffer_load_instruction(Converter::Impl &impl, const llvm::CallInst *i
 
 		if (ssbo && sparse)
 		{
-			LOGE("Cannot use SSBOs and sparse feedback. >:(\n");
-			return false;
+			LOGW("Cannot use SSBOs and sparse feedback. >:( Fallback back to dummy code.\n");
+			sparse = false;
+			access_meta.access_mask_is_undef = is_vector ? 0x2 : 0x10;
 		}
 
 		if (ssbo)
@@ -1179,7 +1198,7 @@ bool emit_buffer_load_instruction(Converter::Impl &impl, const llvm::CallInst *i
 					component_ids[i] = load_op->id;
 				}
 				else
-					component_ids[i] = builder.createUndefined(extracted_id_type);
+					component_ids[i] = builder.createUndefinedConstant(extracted_id_type);
 			}
 
 			if (vectorized_load)
@@ -1243,7 +1262,7 @@ bool emit_buffer_load_instruction(Converter::Impl &impl, const llvm::CallInst *i
 					first_load = false;
 				}
 				else
-					component_ids[i] = builder.createUndefined(builder.makeUintType(32));
+					component_ids[i] = builder.createUndefinedConstant(builder.makeUintType(32));
 			}
 
 			if (sparse)
@@ -1273,7 +1292,7 @@ bool emit_buffer_load_instruction(Converter::Impl &impl, const llvm::CallInst *i
 					for (unsigned i = 0; i < conservative_num_elements; i++)
 						op->add_id(component_ids[i]);
 					for (unsigned i = conservative_num_elements; i < 4; i++)
-						op->add_id(builder.createUndefined(impl.get_type_id(element_type)));
+						op->add_id(builder.createUndefinedConstant(impl.get_type_id(element_type)));
 				}
 				op->add_id(sparse_code_id);
 				impl.add(op);
@@ -1373,8 +1392,7 @@ bool emit_buffer_load_instruction(Converter::Impl &impl, const llvm::CallInst *i
 }
 
 static bool emit_physical_buffer_store_instruction(Converter::Impl &impl, const llvm::CallInst *instruction,
-                                                   const Converter::Impl::PhysicalPointerMeta &ptr_meta,
-                                                   const ReferenceVkMemoryModel &vkmm,
+                                                   const Converter::Impl::ResourceMeta &meta,
                                                    uint32_t alignment = 0, bool is_vector = false)
 {
 	auto &builder = impl.builder();
@@ -1417,7 +1435,7 @@ static bool emit_physical_buffer_store_instruction(Converter::Impl &impl, const 
 	// Fixup broken DXIL.
 	alignment = std::max<uint32_t>(alignment, scalar_alignment);
 
-	auto tmp_ptr_meta = ptr_meta;
+	auto tmp_ptr_meta = meta.physical_pointer_meta;
 	tmp_ptr_meta.stride = array_id ? vecsize * scalar_alignment : 0;
 	spv::Id ptr_type_id = impl.get_physical_pointer_block_type(vec_type_id, tmp_ptr_meta);
 
@@ -1429,6 +1447,10 @@ static bool emit_physical_buffer_store_instruction(Converter::Impl &impl, const 
 		// BAB is 16 byte aligned, and structured buffer alignment caps out at 16 byte for explicit offset API.
 		alignment = std::min<uint32_t>(alignment, 16);
 	}
+
+	// Handle misaligned SRV/UAV root descriptors
+	if (meta.force_scalar_alignment)
+		alignment = scalar_alignment;
 
 	spv::Id u64_ptr_id;
 	if (array_id)
@@ -1487,9 +1509,9 @@ static bool emit_physical_buffer_store_instruction(Converter::Impl &impl, const 
 	store_op->add_id(vec_id);
 	store_op->add_literal(spv::MemoryAccessAlignedMask);
 	store_op->add_literal(alignment);
-	add_vkmm_access_qualifiers(impl, store_op, vkmm);
+	add_vkmm_access_qualifiers(impl, store_op, meta.vkmm);
 
-	impl.add(store_op, ptr_meta.rov);
+	impl.add(store_op, meta.physical_pointer_meta.rov);
 
 	return true;
 }
@@ -1540,7 +1562,7 @@ bool emit_raw_buffer_load_instruction(Converter::Impl &impl, const llvm::CallIns
 			vecsize = access_mask_to_vecsize(mask);
 		}
 
-		return emit_physical_buffer_load_instruction(impl, instruction, meta.physical_pointer_meta, meta.vkmm, vecsize, 0, is_vector);
+		return emit_physical_buffer_load_instruction(impl, instruction, meta, vecsize, 0, is_vector);
 	}
 }
 
@@ -1698,7 +1720,7 @@ bool emit_buffer_store_instruction(Converter::Impl &impl, const llvm::CallInst *
 		// We don't more about alignment in SM 5.1 BufferStore.
 		// We know the type must be 32-bit however ...
 		// Might be possible to do some fancy analysis to deduce a better alignment.
-		return emit_physical_buffer_store_instruction(impl, instruction, meta.physical_pointer_meta, meta.vkmm, 4, is_vector);
+		return emit_physical_buffer_store_instruction(impl, instruction, meta, 4, is_vector);
 	}
 
 	emit_buffer_synchronization_validation(impl, instruction, BDAOperation::Store, is_vector);
@@ -1752,7 +1774,7 @@ bool emit_buffer_store_instruction(Converter::Impl &impl, const llvm::CallInst *
 
 	auto access = build_buffer_access(impl, instruction, 0, meta.index_offset_id,
 	                                  element_type,
-	                                  meta.storage != spv::StorageClassUniformConstant ? vecsize : 1u);
+	                                  meta.storage != spv::StorageClassUniformConstant ? vecsize : 1u, false);
 
 	RawType raw_type = element_type->getTypeID() == llvm::Type::TypeID::DoubleTyID ?
 	                   RawType::Float : RawType::Integer;
@@ -1777,7 +1799,7 @@ bool emit_buffer_store_instruction(Converter::Impl &impl, const llvm::CallInst *
 		Operation *op = impl.allocate(spv::OpImageWrite);
 		op->add_ids(
 		    { image_id, access.index_id,
-		      impl.fixup_store_type_typed(meta.component_type, 4, impl.build_vector(element_type_id, store_values, 4)) });
+		      impl.fixup_store_type_typed(meta.component_type, 4, impl.build_vector(element_type_id, store_values, 4), element_type) });
 
 		add_vkmm_access_qualifiers(impl, op, meta.vkmm);
 		impl.add(op, meta.rov);
@@ -1899,7 +1921,7 @@ bool emit_raw_buffer_store_instruction(Converter::Impl &impl, const llvm::CallIn
 		return emit_buffer_store_instruction(impl, instruction, is_vector);
 	}
 	else
-		return emit_physical_buffer_store_instruction(impl, instruction, meta.physical_pointer_meta, meta.vkmm, 0, is_vector);
+		return emit_physical_buffer_store_instruction(impl, instruction, meta, 0, is_vector);
 }
 
 spv::Id emit_atomic_access_chain(Converter::Impl &impl,
@@ -1964,7 +1986,7 @@ bool emit_atomic_binop_instruction(Converter::Impl &impl, const llvm::CallInst *
 	if (meta.kind == DXIL::ResourceKind::StructuredBuffer || meta.kind == DXIL::ResourceKind::RawBuffer ||
 	    meta.kind == DXIL::ResourceKind::TypedBuffer)
 	{
-		auto access = build_buffer_access(impl, instruction, 1, meta.index_offset_id, instruction->getType(), 1);
+		auto access = build_buffer_access(impl, instruction, 1, meta.index_offset_id, instruction->getType(), 1, false);
 		coords[0] = access.index_id;
 		num_coords = 1;
 		num_coords_full = 1;
@@ -2088,7 +2110,7 @@ bool emit_atomic_cmpxchg_instruction(Converter::Impl &impl, const llvm::CallInst
 	    meta.kind == DXIL::ResourceKind::RawBuffer ||
 	    meta.kind == DXIL::ResourceKind::TypedBuffer)
 	{
-		auto access = build_buffer_access(impl, instruction, 0, meta.index_offset_id, instruction->getType(), 1);
+		auto access = build_buffer_access(impl, instruction, 0, meta.index_offset_id, instruction->getType(), 1, false);
 		coords[0] = access.index_id;
 		num_coords = 1;
 		num_coords_full = 1;

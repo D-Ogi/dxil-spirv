@@ -45,16 +45,17 @@ void main()
 #if 0
 // SPIR-V disassembly
 ; SPIR-V
-; Version: 1.3
+; Version: 1.6
 ; Generator: Unknown(30017); 21022
-; Bound: 54
+; Bound: 53
 ; Schema: 0
 OpCapability Shader
 OpCapability Int16
+OpCapability VulkanMemoryModel
 OpCapability PhysicalStorageBufferAddresses
 OpExtension "SPV_KHR_physical_storage_buffer"
-OpMemoryModel PhysicalStorageBuffer64 GLSL450
-OpEntryPoint Fragment %3 "main" %12 %14
+OpMemoryModel PhysicalStorageBuffer64 Vulkan
+OpEntryPoint Fragment %3 "main" %9 %12 %14
 OpExecutionMode %3 OriginUpperLeft
 OpName %3 "main"
 OpName %7 "RootConstants"
@@ -110,10 +111,10 @@ OpDecorate %45 Block
 %44 = OpTypeRuntimeArray %26
 %45 = OpTypeStruct %44
 %46 = OpTypePointer PhysicalStorageBuffer %45
+%49 = OpUndef %26
 %50 = OpConstant %5 10
 %3 = OpFunction %1 None %2
 %4 = OpLabel
-%49 = OpUndef %26
 OpBranch %52
 %52 = OpLabel
 %16 = OpAccessChain %15 %9 %17
@@ -136,7 +137,7 @@ OpBranch %52
 %43 = OpFAdd %26 %42 %35
 %47 = OpBitcast %46 %18
 %48 = OpInBoundsAccessChain %31 %47 %33 %25
-OpStore %48 %43 Aligned 4
+OpStore %48 %43 Aligned|NonPrivatePointer 4
 %51 = OpBitcast %10 %50
 OpStore %14 %51
 OpReturn

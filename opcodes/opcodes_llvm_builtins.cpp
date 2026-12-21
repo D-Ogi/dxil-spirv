@@ -267,24 +267,54 @@ static bool instruction_is_fast_math(const llvm::ConstantExpr *)
 	return false;
 }
 
-static bool instruction_is_undefined_value(const llvm::Value *value)
+static bool instruction_is_undefined_value_recursive(const llvm::Value *value, uint32_t depth,
+                                                     UnorderedSet<const llvm::Value *> &memoized_undef,
+                                                     UnorderedSet<const llvm::Value *> &visited)
 {
 	if (llvm::isa<llvm::UndefValue>(value))
-	{
 		return true;
-	}
-	else if (const auto *cexpr = llvm::dyn_cast<llvm::ConstantExpr>(value))
+
+	if (depth > 64)
+		return false;
+
+	depth++;
+
+	const auto *cexpr = llvm::dyn_cast<llvm::ConstantExpr>(value);
+	const auto *expr = llvm::dyn_cast<llvm::BinaryOperator>(value);
+
+	if (cexpr || expr)
 	{
-		return instruction_is_undefined_value(cexpr->getOperand(0)) &&
-		       instruction_is_undefined_value(cexpr->getOperand(1));
-	}
-	else if (const auto *expr = llvm::dyn_cast<llvm::BinaryOperator>(value))
-	{
-		return instruction_is_undefined_value(expr->getOperand(0)) &&
-		       instruction_is_undefined_value(expr->getOperand(1));
+		if (has_element(visited, value))
+			return memoized_undef.count(value) != 0;
+		visited.insert(value);
+
+		bool ret;
+
+		if (cexpr)
+		{
+			ret = instruction_is_undefined_value_recursive(cexpr->getOperand(0), depth, memoized_undef, visited) &&
+			      instruction_is_undefined_value_recursive(cexpr->getOperand(1), depth, memoized_undef, visited);
+		}
+		else
+		{
+			ret = instruction_is_undefined_value_recursive(expr->getOperand(0), depth, memoized_undef, visited) &&
+			      instruction_is_undefined_value_recursive(expr->getOperand(1), depth, memoized_undef, visited);
+		}
+
+		if (ret)
+			memoized_undef.insert(value);
+		return ret;
 	}
 	else
+	{
 		return false;
+	}
+}
+
+static bool instruction_is_undefined_value(const llvm::Value *value)
+{
+	UnorderedSet<const llvm::Value *> memoized_undef, visited;
+	return instruction_is_undefined_value_recursive(value, 0, memoized_undef, visited);
 }
 
 template <typename T>
@@ -440,7 +470,7 @@ static spv::Id emit_integer_division_instruction(Converter::Impl &impl, const In
 	{
 		unsigned vecsize = 1;
 		if (auto *vec = llvm::dyn_cast<llvm::VectorType>(instruction->getType()))
-			vecsize = vec->getVectorSize();
+			vecsize = vec->getVectorNumElements();
 
 		spv::Id bool_type = builder.makeBoolType();
 		if (vecsize > 1)
@@ -1390,7 +1420,7 @@ static spv::Id emit_cast_instruction_impl(Converter::Impl &impl, const Instructi
 		else
 			fallback_storage = spv::StorageClassFunction;
 
-		spv::StorageClass storage = impl.get_effective_storage_class(instruction->getOperand(0), fallback_storage);
+		spv::StorageClass storage = impl.get_effective_storage_class_fixed(instruction->getOperand(0), fallback_storage);
 
 		spv::Id id = impl.get_id_for_value(instruction->getOperand(0));
 
@@ -1519,6 +1549,17 @@ static bool emit_getelementptr_resource(Converter::Impl &impl, const Inst *instr
 	return true;
 }
 
+template <typename Inst>
+static void get_float_pointer_gep_fixup(Converter::Impl &impl, const Inst *instruction, spv::Id &type_id)
+{
+	auto *base = llvm::dyn_cast<llvm::GlobalVariable>(instruction->getOperand(0));
+	if (base && impl.group_shared_raw_u32.count(base))
+	{
+		type_id = impl.build_equivalent_u32_raw_type(instruction->getType()->getPointerElementType());
+		impl.llvm_value_actual_type[instruction] = type_id;
+	}
+}
+
 static spv::Id build_constant_getelementptr(Converter::Impl &impl, const llvm::ConstantExpr *cexpr)
 {
 	auto &builder = impl.builder();
@@ -1530,7 +1571,9 @@ static spv::Id build_constant_getelementptr(Converter::Impl &impl, const llvm::C
 	// If we're trying to getelementptr into a bitcasted pointer to array, we have to rewrite the pointer type.
 	type_id = resolve_llvm_actual_value_type(impl, cexpr, cexpr->getOperand(0), type_id);
 
-	auto storage = impl.get_effective_storage_class(cexpr->getOperand(0), builder.getStorageClass(ptr_id));
+	get_float_pointer_gep_fixup(impl, cexpr, type_id);
+
+	auto storage = impl.get_effective_storage_class_ptr_derived(cexpr->getOperand(0), ptr_id);
 	type_id = builder.makePointer(storage, type_id);
 
 	Operation *op = impl.allocate(spv::OpAccessChain, type_id);
@@ -1539,6 +1582,9 @@ static spv::Id build_constant_getelementptr(Converter::Impl &impl, const llvm::C
 
 	auto *elem_index = cexpr->getOperand(1);
 
+	// This one must be constant 0, but it's possible for DXC to pass through complete bogus in some rare cases.
+	// These are statically out of bounds, so treat them as such.
+
 	// This one must be constant 0, ignore it.
 	if (!llvm::isa<llvm::ConstantInt>(elem_index))
 	{
@@ -1546,15 +1592,18 @@ static spv::Id build_constant_getelementptr(Converter::Impl &impl, const llvm::C
 		return 0;
 	}
 
+	// Due to what looks like buggy validation, DXC can pass through too large indices into global statics.
+	// The initial GEP value is wrapped around. Treat this as statically OOB and return 0 or mask writes if it comes up.
+	// In emit_cast_instruction_impl, we treat pointer-to-array casts to pointer-to-value as always accessing
+	// the first element.
 	if (llvm::cast<llvm::ConstantInt>(elem_index)->getUniqueInteger().getZExtValue() != 0)
-	{
-		LOGE("First GetElementPtr operand is not constant 0.\n");
-		return 0;
-	}
+		return UINT32_MAX;
 
 	unsigned num_operands = cexpr->getNumOperands();
 	for (uint32_t i = 2; i < num_operands; i++)
 		op->add_id(impl.get_id_for_value(cexpr->getOperand(i)));
+
+	impl.handle_to_storage_class[cexpr] = storage;
 
 	impl.add(op);
 	return op->id;
@@ -1658,6 +1707,33 @@ static void get_dxbc_tgsm_gep_workaround(Converter::Impl &impl, const llvm::GetE
 	}
 }
 
+static bool addr_space_needs_explicit_bounds_check(DXIL::AddressSpace addr_space)
+{
+	switch (addr_space)
+	{
+	case DXIL::AddressSpace::GroupShared:
+	case DXIL::AddressSpace::Thread:
+	case DXIL::AddressSpace::ImmediateCBuffer:
+		return true;
+
+	default:
+		return false;
+	}
+}
+
+static bool addr_space_is_per_thread(DXIL::AddressSpace addr_space)
+{
+	switch (addr_space)
+	{
+	case DXIL::AddressSpace::Thread:
+	case DXIL::AddressSpace::ImmediateCBuffer:
+		return true;
+
+	default:
+		return false;
+	}
+}
+
 bool emit_getelementptr_instruction(Converter::Impl &impl, const llvm::GetElementPtrInst *instruction)
 {
 	if (emit_ags_getelementptr(impl, instruction))
@@ -1698,12 +1774,14 @@ bool emit_getelementptr_instruction(Converter::Impl &impl, const llvm::GetElemen
 	resolve_llvm_actual_value_type(impl, instruction, instruction->getOperand(0), type_id);
 
 	ags_getelementptr_filter(impl, instruction, type_id);
+	get_float_pointer_gep_fixup(impl, instruction, type_id);
 
 	spv::StorageClass storage;
+
 	if (DXIL::AddressSpace(instruction->getOperand(0)->getType()->getPointerAddressSpace()) == DXIL::AddressSpace::PhysicalNodeIO)
 		storage = spv::StorageClassPhysicalStorageBuffer;
 	else
-		storage = impl.get_effective_storage_class(instruction->getOperand(0), builder.getStorageClass(ptr_id));
+		storage = impl.get_effective_storage_class_ptr_derived(instruction->getOperand(0), ptr_id);
 
 	type_id = builder.makePointer(storage, type_id);
 
@@ -1721,10 +1799,14 @@ bool emit_getelementptr_instruction(Converter::Impl &impl, const llvm::GetElemen
 		return false;
 	}
 
+	// Due to what looks like buggy validation, DXC can pass through too large indices into global statics.
+	// The initial GEP value is wrapped around. Treat this as statically OOB and return 0 or mask writes if it comes up.
+	// In emit_cast_instruction_impl, we treat pointer-to-array casts to pointer-to-value as always accessing
+	// the first element.
 	if (llvm::cast<llvm::ConstantInt>(elem_index)->getUniqueInteger().getZExtValue() != 0)
 	{
-		LOGE("First GetElementPtr operand is not constant 0.\n");
-		return false;
+		impl.rewrite_value(instruction, UINT32_MAX);
+		return true;
 	}
 
 	unsigned num_operands = instruction->getNumOperands();
@@ -1738,12 +1820,12 @@ bool emit_getelementptr_instruction(Converter::Impl &impl, const llvm::GetElemen
 				if (auto *array_type = llvm::dyn_cast<llvm::ArrayType>(aggregate_type->getPointerElementType()))
 				{
 					auto address_space = DXIL::AddressSpace(aggregate_type->getPointerAddressSpace());
-					if (address_space == DXIL::AddressSpace::GroupShared || address_space == DXIL::AddressSpace::Thread)
+					if (addr_space_needs_explicit_bounds_check(address_space))
 					{
 						auto *global_var = llvm::dyn_cast<llvm::GlobalVariable>(instruction->getOperand(0));
 						if (global_var && global_var->hasInitializer() && global_var->isConstant() &&
 						    impl.options.extended_robustness.constant_lut &&
-						    !elementptr_shift && address_space == DXIL::AddressSpace::Thread)
+						    !elementptr_shift && addr_space_is_per_thread(address_space))
 						{
 							// Robustness for constant LUTs.
 							if (!impl.glsl_std450_ext)
@@ -1784,7 +1866,7 @@ bool emit_getelementptr_instruction(Converter::Impl &impl, const llvm::GetElemen
 							impl.add(is_in_bounds);
 
 							ExpectAssumeCodes code;
-							if (address_space == DXIL::AddressSpace::Thread)
+							if (address_space == DXIL::AddressSpace::GroupShared)
 								code = ExpectAssumeGroupSharedGEPOOB;
 							else if (global_var && global_var->hasInitializer() && global_var->isConstant())
 								code = ExpectAssumeConstantGEPOOB;
@@ -1857,6 +1939,20 @@ static bool vkmm_requires_auto_visibility(Converter::Impl &impl, const llvm::Val
 	return false;
 }
 
+static bool addr_space_is_non_private(DXIL::AddressSpace addr_space)
+{
+	switch (addr_space)
+	{
+	case DXIL::AddressSpace::DeviceMemory:
+	case DXIL::AddressSpace::PhysicalNodeIO:
+	case DXIL::AddressSpace::GroupShared:
+		return true;
+
+	default:
+		return false;
+	}
+}
+
 bool emit_load_instruction(Converter::Impl &impl, const llvm::LoadInst *instruction)
 {
 	auto itr = impl.llvm_global_variable_to_resource_mapping.find(instruction->getPointerOperand());
@@ -1869,20 +1965,30 @@ bool emit_load_instruction(Converter::Impl &impl, const llvm::LoadInst *instruct
 		return true;
 
 	// We need to get the ID here as the constexpr chain could set our type.
-	spv::Id value_id = impl.get_id_for_value(instruction->getPointerOperand());
+	spv::Id load_ptr_id = impl.get_id_for_value(instruction->getPointerOperand());
+
+	// Bogus OOB access.
+	if (load_ptr_id == UINT32_MAX)
+	{
+		impl.rewrite_value(instruction,
+			impl.builder().makeNullConstant(impl.get_type_id(instruction->getType())));
+		return true;
+	}
 
 	spv::Id remapped_type_id = resolve_llvm_actual_value_type(impl, nullptr,
 	                                                          instruction->getPointerOperand(), 0);
 
 	auto addr_space = DXIL::AddressSpace(instruction->getPointerOperand()->getType()->getPointerAddressSpace());
-	bool non_private = addr_space != DXIL::AddressSpace::Thread &&
+	bool non_private = addr_space_is_non_private(addr_space) &&
 	                   impl.execution_mode_meta.memory_model == spv::MemoryModelVulkan;
 
 	if (remapped_type_id != 0)
 	{
+		bool auto_visibility = addr_space == DXIL::AddressSpace::GroupShared;
+
 		Operation *load_op = impl.allocate(spv::OpLoad, remapped_type_id);
-		load_op->add_id(value_id);
-		add_vkmm_access_qualifiers(impl, load_op, { non_private });
+		load_op->add_id(load_ptr_id);
+		add_vkmm_access_qualifiers(impl, load_op, { non_private, auto_visibility, spv::ScopeWorkgroup });
 		impl.add(load_op);
 
 		if (needs_group_shared_auto_barrier(impl, instruction->getPointerOperand()))
@@ -1896,7 +2002,7 @@ bool emit_load_instruction(Converter::Impl &impl, const llvm::LoadInst *instruct
 	{
 		auto robust_itr = impl.handle_to_robustness.find(instruction->getPointerOperand());
 		Operation *op = impl.allocate(robust_itr != impl.handle_to_robustness.end() ? spv::PseudoOpMaskedLoad : spv::OpLoad, instruction);
-		op->add_id(value_id);
+		op->add_id(load_ptr_id);
 
 		if (needs_group_shared_auto_barrier(impl, instruction->getPointerOperand()))
 			op->flags |= Operation::AutoGroupSharedBarrier;
@@ -1915,6 +2021,7 @@ bool emit_load_instruction(Converter::Impl &impl, const llvm::LoadInst *instruct
 		}
 
 		bool auto_visibility = false;
+		spv::Scope auto_scope = spv::ScopeQueueFamily;
 
 		// For NodeIO, we always have to tag with aligned mask.
 		if (addr_space == DXIL::AddressSpace::PhysicalNodeIO)
@@ -1927,8 +2034,13 @@ bool emit_load_instruction(Converter::Impl &impl, const llvm::LoadInst *instruct
 
 			auto_visibility = vkmm_requires_auto_visibility(impl, instruction->getPointerOperand());
 		}
+		else if (addr_space == DXIL::AddressSpace::GroupShared)
+		{
+			auto_visibility = true;
+			auto_scope = spv::ScopeWorkgroup;
+		}
 
-		add_vkmm_access_qualifiers(impl, op, { non_private, auto_visibility });
+		add_vkmm_access_qualifiers(impl, op, { non_private, auto_visibility, auto_scope });
 
 		if (op->op == spv::PseudoOpMaskedLoad)
 		{
@@ -1968,8 +2080,14 @@ bool emit_store_instruction(Converter::Impl &impl, const llvm::StoreInst *instru
 	if (needs_group_shared_auto_barrier(impl, instruction->getOperand(1)))
 		op->flags |= Operation::AutoGroupSharedBarrier;
 
+	spv::Id ptr_id = impl.get_id_for_value(instruction->getOperand(1));
+
+	// Bogus OOB access. Just drop it.
+	if (ptr_id == UINT32_MAX)
+		return true;
+
 	// We need to get the ID here as the constexpr chain could set our type.
-	op->add_id(impl.get_id_for_value(instruction->getOperand(1)));
+	op->add_id(ptr_id);
 
 	spv::Id remapped_type_id = resolve_llvm_actual_value_type(impl, nullptr, instruction->getOperand(1), 0);
 
@@ -1984,9 +2102,12 @@ bool emit_store_instruction(Converter::Impl &impl, const llvm::StoreInst *instru
 		op->add_id(impl.get_id_for_value(instruction->getOperand(0)));
 
 	auto addr_space = DXIL::AddressSpace(instruction->getOperand(1)->getType()->getPointerAddressSpace());
-	bool non_private = addr_space != DXIL::AddressSpace::Thread &&
+	auto storage = impl.get_effective_storage_class_fixed(instruction->getOperand(1), spv::StorageClassFunction);
+	bool non_private = addr_space_is_non_private(addr_space) &&
+	                   storage != spv::StorageClassTaskPayloadWorkgroupEXT &&
 	                   impl.execution_mode_meta.memory_model == spv::MemoryModelVulkan;
 	bool auto_visibility = false;
+	spv::Scope auto_scope = spv::ScopeQueueFamily;
 
 	// For NodeIO, we always have to tag with aligned mask.
 	if (addr_space == DXIL::AddressSpace::PhysicalNodeIO)
@@ -1999,8 +2120,14 @@ bool emit_store_instruction(Converter::Impl &impl, const llvm::StoreInst *instru
 
 		auto_visibility = vkmm_requires_auto_visibility(impl, instruction->getOperand(1));
 	}
+	else if (storage == spv::StorageClassWorkgroup)
+	{
+		// Groupshared is implicitly coherent.
+		auto_visibility = true;
+		auto_scope = spv::ScopeWorkgroup;
+	}
 
-	add_vkmm_access_qualifiers(impl, op, { non_private, auto_visibility });
+	add_vkmm_access_qualifiers(impl, op, { non_private, auto_visibility, auto_scope });
 
 	if (op->op == spv::PseudoOpMaskedStore)
 	{
@@ -2191,8 +2318,21 @@ bool emit_extract_value_instruction(Converter::Impl &impl, const llvm::ExtractVa
 
 	auto itr = impl.llvm_composite_meta.find(instruction->getAggregateOperand());
 
+	// If we read a sparse code that doesn't exist. Rewrite it as poison.
 	if (itr != impl.llvm_composite_meta.end() &&
-	    itr->second.components == 1 &&
+		((1u << instruction->getIndices()[0]) & itr->second.access_mask_is_undef) != 0)
+	{
+		impl.rewrite_value(instruction, impl.builder().createUndefinedConstant(
+			                   impl.get_type_id(instruction->getType())));
+		return true;
+	}
+
+	uint32_t effective_access_mask = 0;
+	if (itr != impl.llvm_composite_meta.end())
+		effective_access_mask = itr->second.access_mask & ~itr->second.access_mask_is_undef;
+
+	if (itr != impl.llvm_composite_meta.end() &&
+	    (effective_access_mask == 0x1 || itr->second.components == 1) &&
 	    !itr->second.forced_composite)
 	{
 		// Forward the ID. The composite was originally emitted as a scalar.
@@ -2211,6 +2351,26 @@ bool emit_extract_value_instruction(Converter::Impl &impl, const llvm::ExtractVa
 		impl.decorate_relaxed_precision(instruction->getType(), op->id, false);
 	}
 
+	return true;
+}
+
+bool emit_insert_value_instruction(Converter::Impl &impl, const llvm::InsertValueInst *instruction)
+{
+	// Composite return values of dx.op calls may be emitted as something other than a struct,
+	// so a struct insert into them cannot be expressed as OpCompositeInsert.
+	if (impl.llvm_composite_meta.count(instruction->getAggregateOperand()))
+	{
+		LOGE("insertvalue into a dx.op composite return value is not supported.\n");
+		return false;
+	}
+
+	Operation *op = impl.allocate(spv::OpCompositeInsert, instruction);
+	op->add_id(impl.get_id_for_value(instruction->getInsertedValueOperand()));
+	op->add_id(impl.get_id_for_value(instruction->getAggregateOperand()));
+	for (unsigned i = 0; i < instruction->getNumIndices(); i++)
+		op->add_literal(instruction->getIndices()[i]);
+
+	impl.add(op);
 	return true;
 }
 
@@ -2256,7 +2416,7 @@ bool emit_alloca_instruction(Converter::Impl &impl, const llvm::AllocaInst *inst
 		return true;
 	}
 
-	auto storage = impl.get_effective_storage_class(instruction, spv::StorageClassFunction);
+	auto storage = impl.get_effective_storage_class_fixed(instruction, spv::StorageClassFunction);
 	spv::Id var_id = impl.create_variable(storage, pointee_type_id);
 	impl.rewrite_value(instruction, var_id);
 	impl.handle_to_storage_class[instruction] = storage;
@@ -2360,7 +2520,14 @@ bool emit_cmpxchg_instruction(Converter::Impl &impl, const llvm::AtomicCmpXchgIn
 	if (needs_group_shared_auto_barrier(impl, instruction->getPointerOperand()))
 		atomic_op->flags |= Operation::AutoGroupSharedBarrier;
 
-	atomic_op->add_id(impl.get_id_for_value(instruction->getPointerOperand()));
+	spv::Id ptr_id = impl.get_id_for_value(instruction->getPointerOperand());
+	if (ptr_id == UINT32_MAX)
+	{
+		LOGE("Attempting an atomic on bogus OOB pointer.\n");
+		return false;
+	}
+
+	atomic_op->add_id(ptr_id);
 
 	atomic_op->add_id(builder.makeUintConstant(spv::ScopeWorkgroup));
 	atomic_op->add_id(builder.makeUintConstant(0));
@@ -2453,7 +2620,14 @@ bool emit_atomicrmw_instruction(Converter::Impl &impl, const llvm::AtomicRMWInst
 	if (needs_group_shared_auto_barrier(impl, instruction->getPointerOperand()))
 		op->flags |= Operation::AutoGroupSharedBarrier;
 
-	op->add_id(impl.get_id_for_value(instruction->getPointerOperand()));
+	spv::Id ptr_id = impl.get_id_for_value(instruction->getPointerOperand());
+	if (ptr_id == UINT32_MAX)
+	{
+		LOGE("Attempting an atomic on bogus OOB pointer.\n");
+		return false;
+	}
+
+	op->add_id(ptr_id);
 
 	op->add_id(builder.makeUintConstant(spv::ScopeWorkgroup));
 	op->add_id(builder.makeUintConstant(0));
@@ -2690,6 +2864,19 @@ bool analyze_phi_instruction(Converter::Impl &impl, const llvm::PHINode *instruc
 	spv::Id override_type = 0;
 	ags_filter_phi(impl, *instruction, override_type);
 
+	for (uint32_t i = 0; i < instruction->getNumIncomingValues(); i++)
+		if (value_is_ray_query(instruction->getIncomingValue(i)))
+			impl.shader_analysis.ray_query.uses_non_direct_indexing = true;
+
+	return true;
+}
+
+bool analyze_select_instruction(Converter::Impl &impl, const llvm::SelectInst *instruction)
+{
+	for (uint32_t i = 0; i < instruction->getNumOperands(); i++)
+		if (value_is_ray_query(instruction->getOperand(i)))
+			impl.shader_analysis.ray_query.uses_non_direct_indexing = true;
+
 	return true;
 }
 
@@ -2705,6 +2892,9 @@ bool analyze_store_instruction(Converter::Impl &impl, const llvm::StoreInst *ins
 
 	if (DXIL::AddressSpace(inst->getOperand(1)->getType()->getPointerAddressSpace()) == DXIL::AddressSpace::GroupShared)
 		impl.shader_analysis.has_group_shared_access = true;
+
+	if (value_is_ray_query(inst->getOperand(0)))
+		impl.shader_analysis.ray_query.uses_non_direct_indexing = true;
 
 	if (!analyze_ags_wmma_store(impl, inst))
 		return false;
@@ -2722,17 +2912,58 @@ bool analyze_store_instruction(Converter::Impl &impl, const llvm::StoreInst *ins
 	return true;
 }
 
+static void analyze_float_atomic_types(Converter::Impl &impl, const llvm::Value *ptr)
+{
+	if (auto *c = llvm::dyn_cast<llvm::CastInst>(ptr))
+		ptr = c->getOperand(0);
+	if (auto *cexpr = llvm::dyn_cast<llvm::ConstantExpr>(ptr))
+		if (cexpr->getOpcode() == llvm::Instruction::BitCast)
+			ptr = cexpr->getOperand(0);
+
+	// Peel the GEP.
+	if (auto *gep = llvm::dyn_cast<llvm::GetElementPtrInst>(ptr))
+		ptr = gep->getOperand(0);
+	if (auto *cexpr = llvm::dyn_cast<llvm::ConstantExpr>(ptr))
+		if (cexpr->getOpcode() == llvm::Instruction::GetElementPtr)
+			ptr = cexpr->getOperand(0);
+
+	if (auto *var = llvm::dyn_cast<llvm::GlobalVariable>(ptr))
+	{
+		auto *elem = var->getType()->getPointerElementType();
+		if (elem->getTypeID() == llvm::Type::TypeID::ArrayTyID)
+			elem = elem->getArrayElementType();
+		if (elem->getTypeID() == llvm::Type::TypeID::VectorTyID)
+			elem = elem->getVectorElementType();
+
+		if (elem->getTypeID() == llvm::Type::TypeID::FloatTyID)
+			impl.group_shared_raw_u32.insert(var);
+	}
+}
+
 bool analyze_atomicrmw_instruction(Converter::Impl &impl, const llvm::AtomicRMWInst *inst)
 {
 	if (DXIL::AddressSpace(inst->getPointerOperand()->getType()->getPointerAddressSpace()) == DXIL::AddressSpace::GroupShared)
+	{
 		impl.shader_analysis.has_group_shared_access = true;
+
+		// Check if we're doing float atomics on the groupshared.
+		// If so, demote the groupshared array to a u32 instead and bitcasts on load-store.
+		// It's not practical to use untyped pointers since it requires rewriting everything to explicit layout.
+
+		// Peel any bitcasts. DXIL bitcasts float to uint before doing the RMW.
+		analyze_float_atomic_types(impl, inst->getPointerOperand());
+	}
 	return true;
 }
 
 bool analyze_cmpxchg_instruction(Converter::Impl &impl, const llvm::AtomicCmpXchgInst *inst)
 {
 	if (DXIL::AddressSpace(inst->getPointerOperand()->getType()->getPointerAddressSpace()) == DXIL::AddressSpace::GroupShared)
+	{
 		impl.shader_analysis.has_group_shared_access = true;
+		analyze_float_atomic_types(impl, inst->getPointerOperand());
+	}
+
 	return true;
 }
 
@@ -2951,13 +3182,79 @@ static bool emit_composite_construct_instruction(Converter::Impl &impl, const ll
 }
 #endif
 
+static void emit_copy_memory(Converter::Impl &impl, spv::Id target, spv::Id source)
+{
+	auto *copy = impl.allocate(spv::OpCopyMemory);
+	copy->add_id(target);
+	copy->add_id(source);
+	impl.add(copy);
+}
+
 bool emit_call_instruction(Converter::Impl &impl, const llvm::CallInst &inst)
 {
-	auto *call = impl.allocate(spv::OpFunctionCall, &inst);
-	call->add_id(impl.get_id_for_value(inst.getCalledFunction()));
+	const llvm::Function *callee = impl.resolve_callee_function(inst.getCalledFunction());
+	if (!callee)
+	{
+		LOGE("Failed to resolve callee function '%s'.\n", inst.getCalledFunction()->getName().c_str());
+		return false;
+	}
+
+	struct WriteBack
+	{
+		spv::Id pointer;
+		spv::Id temp;
+	};
+	Vector<WriteBack> write_backs;
+	Vector<spv::Id> args;
+
+	// SPIR-V requires pointer arguments to be variables or function parameters. Thread pointers that are
+	// not a Function variable or parameter are copied into a Function temporary before the call and copied
+	// back after it.
+	// This is how at least glslang implements function arguments, so it's expected to work well in practice.
 	for (uint32_t i = 0; i < inst.getNumArgOperands(); i++)
-		call->add_id(impl.get_id_for_value(inst.getArgOperand(i)));
+	{
+		const llvm::Value *arg = inst.getArgOperand(i);
+		auto *type = arg->getType();
+		args.push_back(impl.get_id_for_value(arg));
+
+		if (type->getTypeID() != llvm::Type::TypeID::PointerTyID ||
+		    DXIL::AddressSpace(type->getPointerAddressSpace()) != DXIL::AddressSpace::Thread)
+			continue;
+
+		if (type->getTypeID() == llvm::Type::TypeID::PointerTyID)
+		{
+			// Only allow noalias pointers. We cannot support aliasing in SPIR-V in logical addressing models,
+			// and it would not be possible to implement aliasing model with temporary copies like these.
+			// For non-function pointers, we skip the check. It's unclear if this ever comes up in practice,
+			// but assume it's fine to YOLO it until we see evidence of breakage in the wild.
+			const llvm::Argument *callee_arg =
+			    i < callee->getFunctionType()->getNumParams() ? callee->getArg(i) : nullptr;
+			if (!callee_arg || !callee_arg->hasNoAliasAttr())
+			{
+				LOGE("Function calls with pointers must use noalias attribute.\n");
+				return false;
+			}
+		}
+
+		bool declared = llvm::isa<llvm::AllocaInst>(arg) || llvm::isa<llvm::Argument>(arg);
+		if (declared &&
+		    impl.get_effective_storage_class_fixed(arg, spv::StorageClassFunction) == spv::StorageClassFunction)
+			continue;
+
+		spv::Id temp = impl.create_variable(spv::StorageClassFunction, impl.get_type_id(type->getPointerElementType()));
+		emit_copy_memory(impl, temp, args.back());
+		write_backs.push_back({ args.back(), temp });
+		args.back() = temp;
+	}
+
+	auto *call = impl.allocate(spv::OpFunctionCall, &inst);
+	call->add_id(impl.get_id_for_value(callee));
+	for (auto id : args)
+		call->add_id(id);
 	impl.add(call);
+
+	for (auto &write_back : write_backs)
+		emit_copy_memory(impl, write_back.pointer, write_back.temp);
 	return true;
 }
 
@@ -2993,6 +3290,8 @@ bool emit_llvm_instruction(Converter::Impl &impl, const llvm::Instruction &instr
 		return emit_compare_instruction(impl, compare_inst);
 	else if (auto *extract_inst = llvm::dyn_cast<llvm::ExtractValueInst>(&instruction))
 		return emit_extract_value_instruction(impl, extract_inst);
+	else if (auto *insert_inst = llvm::dyn_cast<llvm::InsertValueInst>(&instruction))
+		return emit_insert_value_instruction(impl, insert_inst);
 	else if (auto *alloca_inst = llvm::dyn_cast<llvm::AllocaInst>(&instruction))
 		return emit_alloca_instruction(impl, alloca_inst);
 	else if (auto *select_inst = llvm::dyn_cast<llvm::SelectInst>(&instruction))

@@ -34,7 +34,7 @@ extern "C" {
 #endif
 
 #define DXIL_SPV_API_VERSION_MAJOR 2
-#define DXIL_SPV_API_VERSION_MINOR 76
+#define DXIL_SPV_API_VERSION_MINOR 80
 #define DXIL_SPV_API_VERSION_PATCH 0
 
 #define DXIL_SPV_DESCRIPTOR_QA_INTERFACE_VERSION 2
@@ -199,6 +199,12 @@ typedef enum dxil_spv_vulkan_descriptor_type
 	DXIL_SPV_VULKAN_DESCRIPTOR_TYPE_UBO = 4,
 	/* Special magic for tilers. Does not map to anything directly in D3D12 API. */
 	DXIL_SPV_VULKAN_DESCRIPTOR_TYPE_INPUT_ATTACHMENT = 5,
+	/* Special case workaround when mapping root SRV/UAV to a plain SSBO.
+	 * D3D12 spec requires proper alignment, but games ignore that and native drivers
+	 * seem to assume just scalar alignment anyway.
+	 * Need to flag scalar alignment for NV_raw_access_chains, or no vectorization
+	 * if we unnaturally lower the alignment and keep using SSBO. */
+	DXIL_SPV_VULKAN_DESCRIPTOR_TYPE_SSBO_SCALAR_ALIGNED = 6,
 	DXIL_SPV_VULKAN_DESCRIPTOR_TYPE_INT_MAX = 0x7fffffff
 } dxil_spv_vulkan_descriptor_type;
 
@@ -253,6 +259,7 @@ typedef enum dxil_spv_shader_quirk
 	/* For legacy f32<->f16 force soft-float approach to ensure denorms are correctly preserved.
 	 * Only engages soft-float path if fp16 denorms are not set in options. */
 	DXIL_SPV_SHADER_QUIRK_FORCE_DENORM_PRESERVE_FP16_CONVERSIONS = 17,
+	DXIL_SPV_SHADER_QUIRK_FORCE_LEGACY_MEMORY_MODEL_COHERENT_IMAGES = 18,
 	DXIL_SPV_SHADER_QUIRK_INT_MAX = 0x7fffffff
 } dxil_spv_shader_quirk;
 
@@ -504,10 +511,18 @@ typedef enum dxil_spv_option
 	DXIL_SPV_OPTION_FLOAT_CONTROLS_2 = 54,
 	DXIL_SPV_OPTION_SHADER_ABORT = 55,
 	DXIL_SPV_OPTION_CONSERVATIVE_SSBO_VECTORIZATION = 56,
-	DXIL_SPV_OPTION_VIEW_INSTANCING_DRAW_LOOP = 57,
-	DXIL_SPV_OPTION_SSBO_ROBUSTNESS_SIZE_ALIGNMENT = 58,
-	DXIL_SPV_OPTION_SSBO_EXACT_SIZE_METADATA = 59,
-	DXIL_SPV_OPTION_VIEW_INSTANCING_DYNAMIC_DATA = 60,
+	DXIL_SPV_OPTION_LEGACY_STRUCTURIZER = 57, /* This is immediately deprecated and will be removed at some point. */
+	DXIL_SPV_OPTION_COOPERATIVE_MATRIX_MAINTENANCE_1_SUPPORT = 58, /* This is immediately deprecated and will be removed at some point. */
+	DXIL_SPV_OPTION_VIEW_INSTANCING_DRAW_LOOP = 59,
+	DXIL_SPV_OPTION_SSBO_ROBUSTNESS_SIZE_ALIGNMENT = 60,
+	DXIL_SPV_OPTION_SSBO_EXACT_SIZE_METADATA = 61,
+	DXIL_SPV_OPTION_VIEW_INSTANCING_DYNAMIC_DATA = 62,
+	DXIL_SPV_OPTION_GS_PATCH_RING = 63,
+	DXIL_SPV_OPTION_SAMPLE_COUNT_CENTER_PATTERN_BIT = 64,
+	DXIL_SPV_OPTION_MIRROR_POSITION_OUTPUT_LOCATION = 65,
+	DXIL_SPV_OPTION_DEBUG_BREAK_BEHAVIOR = 66,
+	DXIL_SPV_OPTION_LINEAR_ALGEBRA_SUPPORT = 67,
+	DXIL_SPV_OPTION_BFLOAT16_SUPPORT = 68,
 	DXIL_SPV_OPTION_INT_MAX = 0x7fffffff
 } dxil_spv_option;
 
@@ -956,6 +971,71 @@ typedef struct dxil_spv_option_conservative_ssbo_vectorization
 	dxil_spv_bool enabled;
 } dxil_spv_option_conservative_ssbo_vectorization;
 
+typedef struct dxil_spv_option_legacy_structurizer
+{
+	dxil_spv_option_base base;
+	dxil_spv_bool enabled;
+} dxil_spv_option_legacy_structurizer;
+
+typedef struct dxil_spv_option_cooperative_matrix_maintenance1_support
+{
+	dxil_spv_option_base base;
+	dxil_spv_bool reductions;
+	dxil_spv_bool conversions;
+	dxil_spv_bool per_element_operations;
+	dxil_spv_bool get_coordinate;
+} dxil_spv_option_cooperative_matrix_maintenance1_support;
+
+typedef struct dxil_spv_option_gs_patch_ring
+{
+	dxil_spv_option_base base;
+	unsigned va_lo_spec_id;
+	unsigned va_hi_spec_id;
+	unsigned stride_dwords_spec_id;
+} dxil_spv_option_gs_patch_ring;
+
+typedef struct dxil_spv_option_sample_count_center_pattern_bit
+{
+	dxil_spv_option_base base;
+	dxil_spv_bool enabled;
+} dxil_spv_option_sample_count_center_pattern_bit;
+
+typedef struct dxil_spv_option_mirror_position_output_location
+{
+	dxil_spv_option_base base;
+	dxil_spv_bool enabled;
+} dxil_spv_option_mirror_position_output_location;
+
+typedef enum dxil_spv_debug_break_behavior
+{
+	DXIL_SPV_DEBUG_BREAK_BEHAVIOR_DEFAULT = 0,
+	DXIL_SPV_DEBUG_BREAK_BEHAVIOR_ALWAYS_BREAK = 1,
+	DXIL_SPV_DEBUG_BREAK_BEHAVIOR_FORCE_NOP = 2,
+	DXIL_SPV_DEBUG_BREAK_BEHAVIOR_INT_MAX = 0x7fffffff
+} dxil_spv_debug_break_behavior;
+
+typedef struct dxil_spv_option_debug_break_behavior
+{
+	dxil_spv_option_base base;
+	dxil_spv_debug_break_behavior behavior;
+} dxil_spv_option_debug_break_behavior;
+
+/* Shader model 6.10 Linear Algebra. Off by default: with it off the translator refuses the opcode range, as it
+ * did before any of it was written. */
+typedef struct dxil_spv_option_linear_algebra_support
+{
+	dxil_spv_option_base base;
+	dxil_spv_bool enabled;
+} dxil_spv_option_linear_algebra_support;
+
+/* VK_KHR_shader_bfloat16. The BFLOAT16 components of a Linear Algebra matrix need it, and the type stands on its
+ * own, so the engine turns it on separately. Off by default. */
+typedef struct dxil_spv_option_bfloat16_support
+{
+	dxil_spv_option_base base;
+	dxil_spv_bool enabled;
+} dxil_spv_option_bfloat16_support;
+
 /* Gets the ABI version used to build this library. Used to detect API/ABI mismatches. */
 DXIL_SPV_PUBLIC_API void dxil_spv_get_version(unsigned *major, unsigned *minor, unsigned *patch);
 
@@ -993,6 +1073,16 @@ DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_parsed_blob_get_entry_point_name(dx
 DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_parsed_blob_get_entry_point_demangled_name(dxil_spv_parsed_blob blob,
                                                                                         unsigned index,
                                                                                         const char **demangled_entry);
+DXIL_SPV_PUBLIC_API dxil_spv_bool dxil_spv_parsed_blob_has_function(dxil_spv_parsed_blob blob, const char *entry);
+DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_parsed_blob_get_num_functions(dxil_spv_parsed_blob blob, unsigned *count);
+DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_parsed_blob_get_function_name(dxil_spv_parsed_blob blob,
+                                                                           unsigned index,
+                                                                           const char **mangled_name);
+DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_parsed_blob_get_function_demangled_name(dxil_spv_parsed_blob blob,
+                                                                                     unsigned index,
+                                                                                     const char **demangled_name);
+DXIL_SPV_PUBLIC_API dxil_spv_bool dxil_spv_parsed_blob_entry_has_external_calls(dxil_spv_parsed_blob blob,
+                                                                                const char *entry);
 
 #ifdef DXIL_SPV_ENABLE_EXPERIMENTAL_WORKGRAPHS
 /* The position of the entry point in the RDAT function table of a library, which is the export order.
@@ -1041,6 +1131,18 @@ DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_create_converter_with_reflection(dx
 DXIL_SPV_PUBLIC_API void dxil_spv_converter_free(dxil_spv_converter converter);
 
 DXIL_SPV_PUBLIC_API void dxil_spv_converter_set_entry_point(dxil_spv_converter converter, const char *entry_point);
+
+typedef struct dxil_spv_external_function
+{
+	dxil_spv_parsed_blob blob;         /* Borrowed: must outlive dxil_spv_converter_run() */
+	const char *defined_name;          /* Exact mangled LLVM function name inside blob */
+	const char *exported_mangled_name; /* Optional exported mangled alias (or NULL) */
+	const char *exported_plain_name;   /* Optional exported unmangled alias (or NULL) */
+} dxil_spv_external_function;
+
+DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_converter_add_external_function(
+	dxil_spv_converter converter,
+	const dxil_spv_external_function *external_function);
 
 DXIL_SPV_PUBLIC_API void dxil_spv_converter_set_stage_input_remapper(
 		dxil_spv_converter converter,
@@ -1129,6 +1231,11 @@ DXIL_SPV_PUBLIC_API void dxil_spv_converter_add_non_semantic_debug_info(
 DXIL_SPV_PUBLIC_API void dxil_spv_converter_set_patch_location_offset(
 	dxil_spv_converter converter, unsigned offset);
 
+/* Default true. If forced to false, the shader may be fixed up to be compatible
+ * with some edge cases where e.g. builtins cannot be used. */
+DXIL_SPV_PUBLIC_API void dxil_spv_converter_set_can_feed_rasterizer(
+	dxil_spv_converter converter, dxil_spv_bool enable);
+
 /* After setting up converter, runs the converted to SPIR-V. */
 DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_converter_run(dxil_spv_converter converter);
 
@@ -1163,6 +1270,10 @@ DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_converter_get_compute_required_wave
 DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_converter_get_compute_wave_size_range(
 	dxil_spv_converter converter, unsigned *wave_size, unsigned *wave_size_max, unsigned *wave_size_preferred);
 
+/* After compilation, queries declared GroupSharedLimit in bytes (0 if omitted). */
+DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_converter_get_group_shared_limit_bytes(
+	dxil_spv_converter converter, unsigned *limit_bytes);
+
 /* After compilation. Queries suggested maximum wave size. The behavior here depends on heuristics
  * and can be ignored, but is often used for workarounds and identifying dubious shader code.
  * If *wave_size is non-zero, could map to requiredSubgroupSize. */
@@ -1178,6 +1289,10 @@ DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_converter_get_compute_heuristic_min
 /* After compilation, queries num vertices for HS. */
 DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_converter_get_patch_vertex_count(
 	dxil_spv_converter converter, unsigned *patch_vertices);
+
+/* After compilation, queries InputPatch<N> control point count for GS (1..32, 0 otherwise). */
+DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_converter_get_gs_input_patch_control_points(
+	dxil_spv_converter converter, unsigned *control_points);
 
 DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_converter_get_patch_location_offset(
         dxil_spv_converter converter, unsigned *patch_location_offset);
@@ -1211,6 +1326,9 @@ DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_converter_set_meta_descriptor(
 DXIL_SPV_PUBLIC_API void dxil_spv_begin_thread_allocator_context(void);
 DXIL_SPV_PUBLIC_API void dxil_spv_end_thread_allocator_context(void);
 DXIL_SPV_PUBLIC_API void dxil_spv_reset_thread_allocator_context(void);
+
+/* Queries whether this build of dxil-spirv supports SM 6.10 Linear Algebra translation. */
+DXIL_SPV_PUBLIC_API dxil_spv_bool dxil_spv_supports_linear_algebra_translation(void);
 
 /* Converter API */
 

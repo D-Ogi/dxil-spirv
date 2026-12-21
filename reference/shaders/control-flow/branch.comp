@@ -17,29 +17,29 @@ void main()
     uint _36;
     if (gl_GlobalInvocationID.x == 20u)
     {
-        uint frontier_phi_9_3_ladder;
+        uint _43;
         if (gl_GlobalInvocationID.y == 30u)
         {
-            frontier_phi_9_3_ladder = _23 + 20u;
+            _43 = _23 + 20u;
         }
         else
         {
-            frontier_phi_9_3_ladder = _23 * _23;
+            _43 = _23 * _23;
         }
-        _36 = frontier_phi_9_3_ladder;
+        _36 = _43;
     }
     else
     {
-        uint frontier_phi_9_4_ladder;
+        uint _42;
         if (gl_GlobalInvocationID.y == 40u)
         {
-            frontier_phi_9_4_ladder = _23 + 70u;
+            _42 = _23 + 70u;
         }
         else
         {
-            frontier_phi_9_4_ladder = _23 * 10u;
+            _42 = _23 * 10u;
         }
-        _36 = frontier_phi_9_4_ladder;
+        _36 = _42;
     }
     imageStore(_8, int(0u), uvec4(_36));
 }
@@ -48,18 +48,17 @@ void main()
 #if 0
 // SPIR-V disassembly
 ; SPIR-V
-; Version: 1.3
+; Version: 1.6
 ; Generator: Unknown(30017); 21022
-; Bound: 54
+; Bound: 58
 ; Schema: 0
 OpCapability Shader
 OpCapability ImageBuffer
-OpMemoryModel Logical GLSL450
-OpEntryPoint GLCompute %3 "main" %12
+OpCapability VulkanMemoryModel
+OpMemoryModel Logical Vulkan
+OpEntryPoint GLCompute %3 "main" %8 %12
 OpExecutionMode %3 LocalSize 1 1 1
 OpName %3 "main"
-OpName %39 "frontier_phi_9.4.ladder"
-OpName %40 "frontier_phi_9.3.ladder"
 OpDecorate %8 DescriptorSet 0
 OpDecorate %8 Binding 0
 OpDecorate %8 NonReadable
@@ -81,58 +80,63 @@ OpDecorate %12 BuiltIn GlobalInvocationId
 %24 = OpConstant %5 50
 %25 = OpConstant %5 40
 %27 = OpConstant %5 20
-%29 = OpConstant %5 30
-%34 = OpConstant %5 70
+%31 = OpConstant %5 70
+%33 = OpConstant %5 30
 %37 = OpTypeVector %5 4
+%39 = OpTypePointer Function %5
 %3 = OpFunction %1 None %2
 %4 = OpLabel
-OpBranch %41
-%41 = OpLabel
+OpBranch %44
+%44 = OpLabel
 %9 = OpLoad %6 %8
 %14 = OpAccessChain %13 %12 %15
 %16 = OpLoad %5 %14
 %17 = OpAccessChain %13 %12 %18
 %19 = OpLoad %5 %17
 %21 = OpIEqual %20 %16 %22
-OpSelectionMerge %43 None
-OpBranchConditional %21 %43 %42
-%42 = OpLabel
-OpBranch %43
-%43 = OpLabel
-%23 = OpPhi %5 %25 %41 %24 %42
-%26 = OpIEqual %20 %16 %27
-OpSelectionMerge %52 None
-OpBranchConditional %26 %48 %44
-%48 = OpLabel
-%28 = OpIEqual %20 %19 %29
-OpSelectionMerge %51 None
-OpBranchConditional %28 %50 %49
-%50 = OpLabel
-%31 = OpIAdd %5 %23 %27
-OpBranch %51
-%49 = OpLabel
-%32 = OpIMul %5 %23 %23
-OpBranch %51
-%51 = OpLabel
-%40 = OpPhi %5 %31 %50 %32 %49
-OpBranch %52
-%44 = OpLabel
-%30 = OpIEqual %20 %19 %25
 OpSelectionMerge %47 None
-OpBranchConditional %30 %46 %45
-%46 = OpLabel
-%33 = OpIAdd %5 %23 %34
-OpBranch %47
+OpBranchConditional %21 %46 %45
 %45 = OpLabel
-%35 = OpIMul %5 %23 %22
+OpBranch %47
+%46 = OpLabel
 OpBranch %47
 %47 = OpLabel
-%39 = OpPhi %5 %33 %46 %35 %45
-OpBranch %52
+%23 = OpPhi %5 %25 %46 %24 %45
+%26 = OpIEqual %20 %16 %27
+OpSelectionMerge %56 None
+OpBranchConditional %26 %52 %48
+%48 = OpLabel
+%28 = OpIEqual %20 %19 %25
+OpSelectionMerge %51 None
+OpBranchConditional %28 %50 %49
+%49 = OpLabel
+%29 = OpIMul %5 %23 %22
+OpBranch %51
+%50 = OpLabel
+%30 = OpIAdd %5 %23 %31
+OpBranch %51
+%51 = OpLabel
+%42 = OpPhi %5 %30 %50 %29 %49
+OpBranch %56
 %52 = OpLabel
-%36 = OpPhi %5 %40 %51 %39 %47
+%32 = OpIEqual %20 %19 %33
+OpSelectionMerge %55 None
+OpBranchConditional %32 %54 %53
+%53 = OpLabel
+%34 = OpIMul %5 %23 %23
+OpBranch %55
+%54 = OpLabel
+%35 = OpIAdd %5 %23 %27
+OpBranch %55
+%55 = OpLabel
+%43 = OpPhi %5 %35 %54 %34 %53
+OpBranch %56
+%56 = OpLabel
+%36 = OpPhi %5 %43 %55 %42 %51
+OpBranch %57
+%57 = OpLabel
 %38 = OpCompositeConstruct %37 %36 %36 %36 %36
-OpImageWrite %9 %15 %38
+OpImageWrite %9 %15 %38 NonPrivateTexel
 OpReturn
 OpFunctionEnd
 #endif

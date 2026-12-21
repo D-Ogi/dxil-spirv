@@ -1,0 +1,278 @@
+#version 460
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_ARB_sparse_texture2 : require
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+uint _55;
+
+layout(set = 0, binding = 0, std430) restrict readonly buffer SSBO
+{
+    uint16_t _m0[];
+} _10;
+
+layout(set = 0, binding = 0, std430) restrict readonly buffer _13_15
+{
+    u16vec2 _m0[];
+} _15;
+
+layout(set = 0, binding = 0, std430) buffer _17_19
+{
+    uint16_t _m0[];
+} _19;
+
+layout(set = 0, binding = 0, std430) buffer _21_23
+{
+    u16vec2 _m0[];
+} _23;
+
+layout(set = 0, binding = 0, std430) buffer _25_27
+{
+    uint _m0[];
+} _27;
+
+layout(set = 0, binding = 0, std430) buffer _30_32
+{
+    uvec2 _m0[];
+} _32;
+
+uint ByteAddressMask(uint index, uint stride)
+{
+    return index & (4294967295u / stride);
+}
+
+void main()
+{
+    uint _62 = ByteAddressMask(gl_GlobalInvocationID.x * 2u, 4u);
+    uint16_t _75 = _19._m0[ByteAddressMask(gl_GlobalInvocationID.x * 2u, 2u)];
+    uint _79 = ByteAddressMask(gl_GlobalInvocationID.x * 2u, 4u);
+    u16vec2 _81 = _23._m0[_79];
+    uint _92 = gl_GlobalInvocationID.x * 40u;
+    _27._m0[ByteAddressMask(gl_GlobalInvocationID.x * 10u, 4u)] = uint(_10._m0[ByteAddressMask(gl_GlobalInvocationID.x * 2u, 2u)]);
+    uint _102 = ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 1u, 4u);
+    _27._m0[_102] = uint(_15._m0[_62].x);
+    _27._m0[_102 + 1u] = uint(_15._m0[_62].y);
+    _27._m0[ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 3u, 4u)] = uint(_75);
+    _32._m0[ByteAddressMask((gl_GlobalInvocationID.x * 5u) + 2u, 8u)] = uvec2(uint(_81.x), uint(_81.y));
+    uint _127 = ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 6u, 4u);
+    _27._m0[_127] = uint(sparseTexelsResidentARB(int(_55)));
+    _27._m0[_127 + 1u] = uint(sparseTexelsResidentARB(int(_55)));
+    _27._m0[_127 + 2u] = uint(sparseTexelsResidentARB(int(_55)));
+    _27._m0[_127 + 3u] = uint(sparseTexelsResidentARB(int(_55)));
+}
+
+
+#if 0
+// SPIR-V disassembly
+; SPIR-V
+; Version: 1.6
+; Generator: Unknown(30017); 21022
+; Bound: 136
+; Schema: 0
+OpCapability Shader
+OpCapability Int16
+OpCapability SparseResidency
+OpCapability StorageBuffer16BitAccess
+OpCapability VulkanMemoryModel
+OpMemoryModel Logical Vulkan
+OpEntryPoint GLCompute %3 "main" %10 %15 %19 %23 %27 %32 %35
+OpExecutionMode %3 LocalSize 64 1 1
+OpName %3 "main"
+OpName %8 "SSBO"
+OpName %13 "SSBO"
+OpName %17 "SSBO"
+OpName %21 "SSBO"
+OpName %25 "SSBO"
+OpName %30 "SSBO"
+OpName %46 "ByteAddressMask"
+OpName %44 "index"
+OpName %45 "stride"
+OpDecorate %7 ArrayStride 2
+OpMemberDecorate %8 0 Offset 0
+OpDecorate %8 Block
+OpDecorate %12 ArrayStride 4
+OpMemberDecorate %13 0 Offset 0
+OpDecorate %13 Block
+OpDecorate %10 DescriptorSet 0
+OpDecorate %10 Binding 0
+OpDecorate %10 NonWritable
+OpDecorate %10 Restrict
+OpDecorate %15 DescriptorSet 0
+OpDecorate %15 Binding 0
+OpDecorate %15 NonWritable
+OpDecorate %15 Restrict
+OpDecorate %16 ArrayStride 2
+OpMemberDecorate %17 0 Offset 0
+OpDecorate %17 Block
+OpDecorate %20 ArrayStride 4
+OpMemberDecorate %21 0 Offset 0
+OpDecorate %21 Block
+OpDecorate %24 ArrayStride 4
+OpMemberDecorate %25 0 Offset 0
+OpDecorate %25 Block
+OpDecorate %29 ArrayStride 8
+OpMemberDecorate %30 0 Offset 0
+OpDecorate %30 Block
+OpDecorate %19 DescriptorSet 0
+OpDecorate %19 Binding 0
+OpDecorate %19 Aliased
+OpDecorate %23 DescriptorSet 0
+OpDecorate %23 Binding 0
+OpDecorate %23 Aliased
+OpDecorate %27 DescriptorSet 0
+OpDecorate %27 Binding 0
+OpDecorate %27 Aliased
+OpDecorate %32 DescriptorSet 0
+OpDecorate %32 Binding 0
+OpDecorate %32 Aliased
+OpDecorate %35 BuiltIn GlobalInvocationId
+%1 = OpTypeVoid
+%2 = OpTypeFunction %1
+%5 = OpTypeInt 32 0
+%6 = OpTypeInt 16 0
+%7 = OpTypeRuntimeArray %6
+%8 = OpTypeStruct %7
+%9 = OpTypePointer StorageBuffer %8
+%10 = OpVariable %9 StorageBuffer
+%11 = OpTypeVector %6 2
+%12 = OpTypeRuntimeArray %11
+%13 = OpTypeStruct %12
+%14 = OpTypePointer StorageBuffer %13
+%15 = OpVariable %14 StorageBuffer
+%16 = OpTypeRuntimeArray %6
+%17 = OpTypeStruct %16
+%18 = OpTypePointer StorageBuffer %17
+%19 = OpVariable %18 StorageBuffer
+%20 = OpTypeRuntimeArray %11
+%21 = OpTypeStruct %20
+%22 = OpTypePointer StorageBuffer %21
+%23 = OpVariable %22 StorageBuffer
+%24 = OpTypeRuntimeArray %5
+%25 = OpTypeStruct %24
+%26 = OpTypePointer StorageBuffer %25
+%27 = OpVariable %26 StorageBuffer
+%28 = OpTypeVector %5 2
+%29 = OpTypeRuntimeArray %28
+%30 = OpTypeStruct %29
+%31 = OpTypePointer StorageBuffer %30
+%32 = OpVariable %31 StorageBuffer
+%33 = OpTypeVector %5 3
+%34 = OpTypePointer Input %33
+%35 = OpVariable %34 Input
+%36 = OpTypePointer Input %5
+%38 = OpConstant %5 0
+%41 = OpConstant %5 2
+%43 = OpTypeFunction %5 %5 %5
+%49 = OpConstant %5 4294967295
+%52 = OpTypePointer StorageBuffer %6
+%55 = OpUndef %5
+%56 = OpTypeBool
+%60 = OpConstant %5 3
+%63 = OpConstant %5 4
+%64 = OpTypePointer StorageBuffer %11
+%87 = OpConstant %5 1
+%93 = OpConstant %5 40
+%95 = OpConstant %5 10
+%97 = OpTypePointer StorageBuffer %5
+%107 = OpConstant %5 12
+%113 = OpConstant %5 16
+%115 = OpConstant %5 5
+%118 = OpConstant %5 8
+%120 = OpTypePointer StorageBuffer %28
+%123 = OpConstant %5 24
+%126 = OpConstant %5 6
+%3 = OpFunction %1 None %2
+%4 = OpLabel
+OpBranch %135
+%135 = OpLabel
+%37 = OpAccessChain %36 %35 %38
+%39 = OpLoad %5 %37
+%40 = OpShiftLeftLogical %5 %39 %41
+%42 = OpIMul %5 %39 %41
+%51 = OpFunctionCall %5 %46 %42 %41
+%53 = OpAccessChain %52 %10 %38 %51
+%54 = OpLoad %6 %53
+%57 = OpImageSparseTexelsResident %56 %55
+%58 = OpUConvert %5 %54
+%59 = OpShiftLeftLogical %5 %39 %60
+%61 = OpIMul %5 %39 %41
+%62 = OpFunctionCall %5 %46 %61 %63
+%65 = OpAccessChain %64 %15 %38 %62
+%66 = OpLoad %11 %65
+%67 = OpCompositeExtract %6 %66 0
+%68 = OpCompositeExtract %6 %66 1
+%69 = OpImageSparseTexelsResident %56 %55
+%70 = OpUConvert %5 %67
+%71 = OpUConvert %5 %68
+%72 = OpIMul %5 %39 %41
+%73 = OpFunctionCall %5 %46 %72 %41
+%74 = OpAccessChain %52 %19 %38 %73
+%75 = OpLoad %6 %74 NonPrivatePointer
+%76 = OpImageSparseTexelsResident %56 %55
+%77 = OpUConvert %5 %75
+%78 = OpIMul %5 %39 %41
+%79 = OpFunctionCall %5 %46 %78 %63
+%80 = OpAccessChain %64 %23 %38 %79
+%81 = OpLoad %11 %80 NonPrivatePointer
+%82 = OpCompositeExtract %6 %81 0
+%83 = OpCompositeExtract %6 %81 1
+%84 = OpImageSparseTexelsResident %56 %55
+%85 = OpUConvert %5 %82
+%86 = OpUConvert %5 %83
+%88 = OpSelect %5 %57 %87 %38
+%89 = OpSelect %5 %69 %87 %38
+%90 = OpSelect %5 %76 %87 %38
+%91 = OpSelect %5 %84 %87 %38
+%92 = OpIMul %5 %39 %93
+%94 = OpIMul %5 %39 %95
+%96 = OpFunctionCall %5 %46 %94 %63
+%98 = OpAccessChain %97 %27 %38 %96
+OpStore %98 %58 NonPrivatePointer
+%99 = OpBitwiseOr %5 %92 %63
+%100 = OpIMul %5 %39 %95
+%101 = OpIAdd %5 %100 %87
+%102 = OpFunctionCall %5 %46 %101 %63
+%103 = OpAccessChain %97 %27 %38 %102
+OpStore %103 %70 NonPrivatePointer
+%105 = OpIAdd %5 %102 %87
+%104 = OpAccessChain %97 %27 %38 %105
+OpStore %104 %71 NonPrivatePointer
+%106 = OpIAdd %5 %92 %107
+%108 = OpIMul %5 %39 %95
+%109 = OpIAdd %5 %108 %60
+%110 = OpFunctionCall %5 %46 %109 %63
+%111 = OpAccessChain %97 %27 %38 %110
+OpStore %111 %77 NonPrivatePointer
+%112 = OpIAdd %5 %92 %113
+%114 = OpIMul %5 %39 %115
+%116 = OpIAdd %5 %114 %41
+%117 = OpFunctionCall %5 %46 %116 %118
+%119 = OpCompositeConstruct %28 %85 %86
+%121 = OpAccessChain %120 %32 %38 %117
+OpStore %121 %119 NonPrivatePointer
+%122 = OpIAdd %5 %92 %123
+%124 = OpIMul %5 %39 %95
+%125 = OpIAdd %5 %124 %126
+%127 = OpFunctionCall %5 %46 %125 %63
+%128 = OpAccessChain %97 %27 %38 %127
+OpStore %128 %88 NonPrivatePointer
+%130 = OpIAdd %5 %127 %87
+%129 = OpAccessChain %97 %27 %38 %130
+OpStore %129 %89 NonPrivatePointer
+%132 = OpIAdd %5 %127 %41
+%131 = OpAccessChain %97 %27 %38 %132
+OpStore %131 %90 NonPrivatePointer
+%134 = OpIAdd %5 %127 %60
+%133 = OpAccessChain %97 %27 %38 %134
+OpStore %133 %91 NonPrivatePointer
+OpReturn
+OpFunctionEnd
+%46 = OpFunction %5 None %43
+%44 = OpFunctionParameter %5
+%45 = OpFunctionParameter %5
+%47 = OpLabel
+%48 = OpUDiv %5 %49 %45
+%50 = OpBitwiseAnd %5 %44 %48
+OpReturnValue %50
+OpFunctionEnd
+#endif

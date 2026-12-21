@@ -47,6 +47,8 @@ bool emit_ray_tracing_geometry_index_instruction(Converter::Impl &impl, const ll
 bool emit_ray_tracing_primitive_index_instruction(Converter::Impl &impl, const llvm::CallInst *instruction);
 bool emit_ray_tracing_ray_flags_instruction(Converter::Impl &impl, const llvm::CallInst *instruction);
 bool emit_ray_tracing_hit_kind_instruction(Converter::Impl &impl, const llvm::CallInst *instruction);
+bool emit_ray_tracing_cluster_id_instruction(Converter::Impl &impl, const llvm::CallInst *instruction);
+bool emit_ray_tracing_triangle_object_position_instruction(Converter::Impl &impl, const llvm::CallInst *instruction);
 bool emit_ray_tracing_report_hit(Converter::Impl &impl, const llvm::CallInst *instruction);
 bool emit_ray_tracing_accept_hit_and_end_search(Converter::Impl &impl, const llvm::CallInst *instruction);
 bool emit_ray_tracing_ignore_hit(Converter::Impl &impl, const llvm::CallInst *instruction);
@@ -96,6 +98,14 @@ inline bool emit_ray_query_get_matrix_value_instruction(Converter::Impl &impl, c
 	return emit_ray_query_get_matrix_value_instruction(impl, instruction, opcode, intersection);
 }
 
+bool emit_ray_query_triangle_object_position_instruction(Converter::Impl &impl, const llvm::CallInst *instruction,
+                                                         spv::RayQueryIntersection intersection);
+template <spv::RayQueryIntersection intersection>
+inline bool emit_ray_query_triangle_object_position_instruction(Converter::Impl &impl, const llvm::CallInst *instruction)
+{
+	return emit_ray_query_triangle_object_position_instruction(impl, instruction, intersection);
+}
+
 bool emit_hit_object_trace_ray_instruction(Converter::Impl &impl, const llvm::CallInst *instruction);
 bool emit_hit_object_from_ray_query_instruction(Converter::Impl &impl, const llvm::CallInst *instuction);
 bool emit_hit_object_from_ray_query_with_attrs_instruction(Converter::Impl &impl, const llvm::CallInst *instuction);
@@ -121,6 +131,7 @@ inline bool emit_hit_object_get_matrix_value_instruction(Converter::Impl &impl, 
 bool emit_hit_object_set_shader_table_index_instruction(Converter::Impl &impl, const llvm::CallInst *instruction);
 bool emit_hit_object_load_local_root_table_constant_instruction(Converter::Impl &impl, const llvm::CallInst *instruction);
 bool emit_hit_object_attributes_instruction(Converter::Impl &impl, const llvm::CallInst *instruction);
+bool emit_hit_object_triangle_object_position_instruction(Converter::Impl &impl, const llvm::CallInst *instruction);
 
 void emit_hitobject_reference(Converter::Impl &impl, const llvm::Instruction *instruction);
 bool type_contains_hitobject(const llvm::Type *type);

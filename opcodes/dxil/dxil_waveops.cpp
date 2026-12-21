@@ -121,28 +121,51 @@ bool emit_wave_builtin_instruction(spv::BuiltIn builtin, Converter::Impl &impl, 
 
 bool emit_wave_boolean_instruction(spv::Op opcode, Converter::Impl &impl, const llvm::CallInst *instruction)
 {
-	// Given how ReadFirstLane is questionable w.r.t undef, be defensive here for now.
-#if 0
+	auto &builder = impl.builder();
+	bool is_vector = instruction->getOperand(1)->getType()->getTypeID() == llvm::Type::TypeID::VectorTyID;
+
 	if (opcode == spv::OpGroupNonUniformAllEqual && wave_op_needs_helper_lane_masking(impl))
 	{
-		auto *is_helper_lane = impl.allocate(spv::OpIsHelperInvocationEXT, impl.builder().makeBoolType());
+		auto *is_helper_lane = impl.allocate(spv::OpIsHelperInvocationEXT, builder.makeBoolType());
 		impl.add(is_helper_lane);
 
-		spv::Id call_id = impl.spirv_module.get_helper_call_id(
-		    HelperCall::WaveActiveAllEqualMasked, impl.get_type_id(instruction->getOperand(1)->getType()));
-		auto *op = impl.allocate(spv::OpFunctionCall, instruction);
-		op->add_id(call_id);
-		op->add_id(impl.get_id_for_value(instruction->getOperand(1)));
-		op->add_id(is_helper_lane->id);
+		if (is_vector)
+		{
+			unsigned num_components = instruction->getOperand(1)->getType()->getVectorNumElements();
+			spv::Id scalar_type_id = impl.get_type_id(instruction->getOperand(1)->getType()->getScalarType());
+			spv::Id call_id = impl.spirv_module.get_helper_call_id(
+			    HelperCall::WaveActiveAllEqualMasked, scalar_type_id);
+			spv::Id vec_val = impl.get_id_for_value(instruction->getOperand(1));
+			auto *combine = impl.allocate(spv::OpCompositeConstruct, instruction);
+			for (unsigned i = 0; i < num_components; i++)
+			{
+				auto *extract = impl.allocate(spv::OpCompositeExtract, scalar_type_id);
+				extract->add_id(vec_val);
+				extract->add_literal(i);
+				impl.add(extract);
 
-		impl.add(op);
+				auto *op = impl.allocate(spv::OpFunctionCall, builder.makeBoolType());
+				op->add_id(call_id);
+				op->add_id(extract->id);
+				op->add_id(is_helper_lane->id);
+				impl.add(op);
+				combine->add_id(op->id);
+			}
+			impl.add(combine);
+		}
+		else
+		{
+			spv::Id call_id = impl.spirv_module.get_helper_call_id(
+			    HelperCall::WaveActiveAllEqualMasked, impl.get_type_id(instruction->getOperand(1)->getType()));
+			auto *op = impl.allocate(spv::OpFunctionCall, instruction);
+			op->add_id(call_id);
+			op->add_id(impl.get_id_for_value(instruction->getOperand(1)));
+			op->add_id(is_helper_lane->id);
+			impl.add(op);
+		}
 		return true;
 	}
-#endif
 
-	auto &builder = impl.builder();
-
-	bool is_vector = instruction->getOperand(1)->getType()->getTypeID() == llvm::Type::TypeID::VectorTyID;
 	Operation *op = nullptr;
 
 	if (!is_vector)
@@ -255,7 +278,10 @@ bool emit_wave_ballot_instruction(Converter::Impl &impl, const llvm::CallInst *i
 	return true;
 }
 
-bool value_is_statically_wave_uniform(Converter::Impl &impl, const llvm::Value *value)
+static bool value_is_statically_wave_uniform_recursive(Converter::Impl &impl, const llvm::Value *value,
+                                                       uint32_t depth,
+                                                       UnorderedSet<const llvm::Value *> &memoized_uniform,
+                                                       UnorderedSet<const llvm::Value *> &visited)
 {
 	// A surprising amount of shaders try to broadcast a value that is provably wave-uniform already.
 	// Just forward this directly ...
@@ -264,14 +290,30 @@ bool value_is_statically_wave_uniform(Converter::Impl &impl, const llvm::Value *
 	// not be wave uniform. We might end up promoting an undef value to not undef, but that is fine, since undef is ...
 	// well, undef.
 
+	if (visited.count(value))
+		return memoized_uniform.count(value) != 0;
+
+	depth++;
+	if (depth > 64)
+		return false;
+
+	auto *orig_value = value;
+	visited.insert(value);
+
 	if (const auto *unary = llvm::dyn_cast<llvm::UnaryOperator>(value))
 	{
-		return value_is_statically_wave_uniform(impl, unary->getOperand(0));
+		bool ret = value_is_statically_wave_uniform_recursive(impl, unary->getOperand(0), depth, memoized_uniform, visited);
+		if (ret)
+			memoized_uniform.insert(value);
+		return ret;
 	}
 	else if (const auto *binary = llvm::dyn_cast<llvm::BinaryOperator>(value))
 	{
-		return value_is_statically_wave_uniform(impl, binary->getOperand(0)) &&
-		       value_is_statically_wave_uniform(impl, binary->getOperand(1));
+		bool ret = value_is_statically_wave_uniform_recursive(impl, binary->getOperand(0), depth, memoized_uniform, visited) &&
+		           value_is_statically_wave_uniform_recursive(impl, binary->getOperand(1), depth, memoized_uniform, visited);
+		if (ret)
+			memoized_uniform.insert(value);
+		return ret;
 	}
 
 	if (value_is_dx_op_instrinsic(value, DXIL::Op::AnnotateNodeHandle))
@@ -290,8 +332,21 @@ bool value_is_statically_wave_uniform(Converter::Impl &impl, const llvm::Value *
 	if (const auto *extract = llvm::dyn_cast<llvm::ExtractValueInst>(value))
 		value = extract->getAggregateOperand();
 
+	const auto accept_visit = [&](const llvm::Value *v)
+	{
+		memoized_uniform.insert(orig_value);
+		if (v != orig_value)
+		{
+			visited.insert(v);
+			memoized_uniform.insert(v);
+		}
+	};
+
 	if (llvm::isa<llvm::Constant>(value))
+	{
+		accept_visit(value);
 		return true;
+	}
 
 	if (value_is_dx_op_instrinsic(value, DXIL::Op::WaveActiveOp) ||
 	    value_is_dx_op_instrinsic(value, DXIL::Op::WaveActiveAllEqual) ||
@@ -300,8 +355,13 @@ bool value_is_statically_wave_uniform(Converter::Impl &impl, const llvm::Value *
 	    value_is_dx_op_instrinsic(value, DXIL::Op::WaveAnyTrue) ||
 	    value_is_dx_op_instrinsic(value, DXIL::Op::WaveAllTrue) ||
 	    value_is_dx_op_instrinsic(value, DXIL::Op::WaveReadLaneFirst) ||
-	    value_is_dx_op_instrinsic(value, DXIL::Op::GroupId))
+	    value_is_dx_op_instrinsic(value, DXIL::Op::AllocateRayQuery) ||
+	    value_is_dx_op_instrinsic(value, DXIL::Op::AllocateRayQuery2) ||
+	    value_is_dx_op_instrinsic(value, DXIL::Op::GroupId) ||
+	    value_is_dx_op_instrinsic(value, DXIL::Op::GetGroupWaveIndex) ||
+	    value_is_dx_op_instrinsic(value, DXIL::Op::GetGroupWaveCount))
 	{
+		accept_visit(value);
 		return true;
 	}
 
@@ -310,8 +370,11 @@ bool value_is_statically_wave_uniform(Converter::Impl &impl, const llvm::Value *
 	    value_is_dx_op_instrinsic(value, DXIL::Op::CBufferLoad))
 	{
 		auto *call_op = llvm::cast<llvm::CallInst>(value);
-		return value_is_statically_wave_uniform(impl, call_op->getOperand(2)) &&
-		       resource_handle_is_uniform_readonly_descriptor(impl, call_op->getOperand(1));
+		bool ret = value_is_statically_wave_uniform_recursive(impl, call_op->getOperand(2), depth, memoized_uniform, visited) &&
+		           resource_handle_is_uniform_readonly_descriptor(impl, call_op->getOperand(1));
+		if (ret)
+			accept_visit(value);
+		return ret;
 	}
 	else if (value_is_dx_op_instrinsic(value, DXIL::Op::BufferLoad) ||
 	         value_is_dx_op_instrinsic(value, DXIL::Op::RawBufferLoad))
@@ -319,12 +382,21 @@ bool value_is_statically_wave_uniform(Converter::Impl &impl, const llvm::Value *
 		auto *call_op = llvm::cast<llvm::CallInst>(value);
 
 		// For byte-address-buffers, arg 3 will be undef and treated as wave uniform (it's a constant).
-		return value_is_statically_wave_uniform(impl, call_op->getOperand(2)) &&
-		       value_is_statically_wave_uniform(impl, call_op->getOperand(3)) &&
-		       resource_handle_is_uniform_readonly_descriptor(impl, call_op->getOperand(1));
+		bool ret = value_is_statically_wave_uniform_recursive(impl, call_op->getOperand(2), depth, memoized_uniform, visited) &&
+		           value_is_statically_wave_uniform_recursive(impl, call_op->getOperand(3), depth, memoized_uniform, visited) &&
+		           resource_handle_is_uniform_readonly_descriptor(impl, call_op->getOperand(1));
+		if (ret)
+			accept_visit(value);
+		return ret;
 	}
 
 	return false;
+}
+
+bool value_is_statically_wave_uniform(Converter::Impl &impl, const llvm::Value *value)
+{
+	UnorderedSet<const llvm::Value *> memoized_uniform, visited;
+	return value_is_statically_wave_uniform_recursive(impl, value, 0, memoized_uniform, visited);
 }
 
 static bool value_depends_on_dxil_op(

@@ -30,9 +30,9 @@ void main()
 #if 0
 // SPIR-V disassembly
 ; SPIR-V
-; Version: 1.4
+; Version: 1.6
 ; Generator: Unknown(30017); 21022
-; Bound: 72
+; Bound: 71
 ; Schema: 0
 OpCapability Shader
 OpCapability UniformBufferArrayDynamicIndexing
@@ -45,10 +45,11 @@ OpCapability UniformBufferArrayNonUniformIndexing
 OpCapability SampledImageArrayNonUniformIndexing
 OpCapability StorageBufferArrayNonUniformIndexing
 OpCapability StorageImageArrayNonUniformIndexing
+OpCapability VulkanMemoryModel
 OpExtension "SPV_EXT_descriptor_indexing"
 OpExtension "SPV_KHR_ray_tracing"
 %54 = OpExtInstImport "GLSL.std.450"
-OpMemoryModel Logical GLSL450
+OpMemoryModel Logical Vulkan
 OpEntryPoint AnyHitKHR %3 "main" %9 %13 %24
 OpName %3 "main"
 OpName %7 ""
@@ -77,9 +78,9 @@ OpDecorate %24 BuiltIn WorldToObjectKHR
 %29 = OpConstant %16 1
 %32 = OpConstant %16 2
 %35 = OpConstant %16 3
+%59 = OpUndef %6
 %3 = OpFunction %1 None %2
 %4 = OpLabel
-%59 = OpUndef %6
 OpBranch %70
 %70 = OpLabel
 %15 = OpInBoundsAccessChain %14 %9 %17

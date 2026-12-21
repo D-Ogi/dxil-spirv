@@ -2,7 +2,7 @@
 
 layout(set = 0, binding = 0, std140) uniform _10_12
 {
-    vec4 _m0[256];
+    vec4 _m0[4096];
 } _12;
 
 layout(location = 0) flat in uint INDEX;
@@ -25,13 +25,14 @@ void main()
 #if 0
 // SPIR-V disassembly
 ; SPIR-V
-; Version: 1.3
+; Version: 1.6
 ; Generator: Unknown(30017); 21022
-; Bound: 64
+; Bound: 63
 ; Schema: 0
 OpCapability Shader
-OpMemoryModel Logical GLSL450
-OpEntryPoint Fragment %3 "main" %14 %16
+OpCapability VulkanMemoryModel
+OpMemoryModel Logical Vulkan
+OpEntryPoint Fragment %3 "main" %12 %14 %16
 OpExecutionMode %3 OriginUpperLeft
 OpName %3 "main"
 OpName %10 ""
@@ -48,7 +49,7 @@ OpDecorate %16 Location 0
 %1 = OpTypeVoid
 %2 = OpTypeFunction %1
 %5 = OpTypeInt 32 0
-%6 = OpConstant %5 256
+%6 = OpConstant %5 4096
 %7 = OpTypeFloat 32
 %8 = OpTypeVector %7 4
 %9 = OpTypeArray %8 %6

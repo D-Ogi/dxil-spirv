@@ -42,11 +42,10 @@ bool emit_discard_instruction(Converter::Impl &impl, const llvm::CallInst *instr
 	else
 		has_condition = true;
 
-	Operation *op = impl.allocate(spv::OpDemoteToHelperInvocationEXT);
+	Operation *op = impl.allocate(spv::OpDemoteToHelperInvocation);
 	if (has_condition)
 		op->add_id(impl.get_id_for_value(cond));
 	impl.add(op);
-	impl.spirv_module.enable_shader_discard(impl.options.shader_demote);
 	return true;
 }
 
@@ -355,6 +354,12 @@ bool emit_inner_coverage_instruction(Converter::Impl &impl, const llvm::CallInst
 
 bool emit_is_helper_lane_instruction(Converter::Impl &impl, const llvm::CallInst *instruction)
 {
+	if (impl.execution_model != spv::ExecutionModelFragment)
+	{
+		impl.rewrite_value(instruction, impl.builder().makeBoolConstant(false));
+		return true;
+	}
+
 	auto *op = impl.allocate(spv::OpIsHelperInvocationEXT, instruction);
 	impl.add(op);
 	return true;

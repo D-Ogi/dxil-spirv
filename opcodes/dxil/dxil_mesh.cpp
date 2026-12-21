@@ -279,43 +279,47 @@ bool emit_store_primitive_output_instruction(Converter::Impl &impl, const llvm::
 	uint32_t num_cols = builder.getNumTypeComponents(output_type_id);
 
 	impl.register_externally_visible_write(instruction->getOperand(4));
-	spv::Id store_value = impl.fixup_store_type_io(meta.component_type, 1,
-	                                               impl.get_id_for_value(instruction->getOperand(4)));
+	spv::Id store_value = impl.get_id_for_value(instruction->getOperand(4));
 
 	Operation *op;
 	spv::BuiltIn builtin;
 	if (impl.spirv_module.query_builtin_shader_output(var_id, &builtin) && builtin == spv::BuiltInCullPrimitiveEXT)
 	{
 		// Special case where the output variable is bool, but the value we get is uint32
+		store_value = impl.fixup_store_type_io(meta.component_type, 1, store_value);
 		op = impl.allocate(spv::OpINotEqual, builder.makeBoolType());
 		op->add_id(store_value);
 		op->add_id(builder.makeUintConstant(0));
 		impl.add(op);
 		store_value = op->id;
 	}
-
-	if (impl.options.multiview.enable && impl.options.multiview.last_pre_rasterization_stage)
+	else
 	{
-		if (meta.semantic == DXIL::Semantic::RenderTargetArrayIndex)
+		if (impl.options.multiview.enable && impl.options.multiview.last_pre_rasterization_stage)
 		{
-			auto *add = impl.allocate(spv::OpIAdd, builder.makeUintType(32));
-			add->add_id(store_value);
-			add->add_id(build_layer_offset_id(impl));
-			impl.add(add);
+			if (meta.semantic == DXIL::Semantic::RenderTargetArrayIndex)
+			{
+				auto *add = impl.allocate(spv::OpIAdd, builder.makeUintType(32));
+				add->add_id(store_value);
+				add->add_id(build_layer_offset_id(impl));
+				impl.add(add);
 
-			store_value = clamp_view_instance_location(impl, add->id, true);
-		}
-		else if (meta.semantic == DXIL::Semantic::ViewPortArrayIndex &&
-		         (impl.options.multiview.draw_loop_base_spec_id != UINT32_MAX ||
-		          impl.options.multiview.view_instance_to_viewport_spec_id != UINT32_MAX))
-		{
-			auto *add = impl.allocate(spv::OpIAdd, builder.makeUintType(32));
-			add->add_id(store_value);
-			add->add_id(build_viewport_offset_id(impl));
-			impl.add(add);
+				store_value = clamp_view_instance_location(impl, add->id, true);
+			}
+			else if (meta.semantic == DXIL::Semantic::ViewPortArrayIndex &&
+			         (impl.options.multiview.draw_loop_base_spec_id != UINT32_MAX ||
+			          impl.options.multiview.view_instance_to_viewport_spec_id != UINT32_MAX))
+			{
+				auto *add = impl.allocate(spv::OpIAdd, builder.makeUintType(32));
+				add->add_id(store_value);
+				add->add_id(build_viewport_offset_id(impl));
+				impl.add(add);
 
-			store_value = clamp_view_instance_location(impl, add->id, false);
+				store_value = clamp_view_instance_location(impl, add->id, false);
+			}
 		}
+
+		store_value = impl.fixup_store_type_io(meta.component_type, 1, store_value);
 	}
 
 	op = impl.allocate(spv::OpAccessChain,
@@ -340,8 +344,61 @@ bool emit_dispatch_mesh_instruction(Converter::Impl &impl, const llvm::CallInst 
 {
 	Operation *op = impl.allocate(spv::OpEmitMeshTasksEXT);
 
-	for (unsigned i = 1; i <= 4; i++)
+	for (unsigned i = 1; i <= 3; i++)
 		op->add_id(impl.get_id_for_value(instruction->getOperand(i)));
+
+	auto *payload = instruction->getOperand(4);
+
+	if (llvm::isa<llvm::GlobalVariable>(payload) || llvm::isa<llvm::AllocaInst>(payload))
+	{
+		// Direct forwarding.
+		op->add_id(impl.get_id_for_value(payload));
+	}
+	else
+	{
+		auto &builder = impl.builder();
+
+		auto *barrier = impl.allocate(spv::OpControlBarrier);
+		barrier->add_id(builder.makeUintConstant(spv::ScopeWorkgroup));
+		barrier->add_id(builder.makeUintConstant(spv::ScopeWorkgroup));
+		barrier->add_id(builder.makeUintConstant(spv::MemorySemanticsAcquireReleaseMask | spv::MemorySemanticsWorkgroupMemoryMask));
+		impl.add(barrier);
+
+		auto *data_type = payload->getType()->getPointerElementType();
+		// Indirect forwarding.
+		spv::Id var_id = impl.get_temp_payload(impl.get_type_id(data_type), spv::StorageClassTaskPayloadWorkgroupEXT);
+
+		spv::Id local_id = impl.spirv_module.get_builtin_shader_input(spv::BuiltInLocalInvocationIndex);
+		auto *lane_id = impl.allocate(spv::OpLoad, builder.makeUintType(32));
+		lane_id->add_id(local_id);
+		impl.add(lane_id);
+
+		auto *is_first_lane = impl.allocate(spv::OpIEqual, builder.makeBoolType());
+		is_first_lane->add_id(lane_id->id);
+		is_first_lane->add_id(builder.makeUintConstant(0));
+		impl.add(is_first_lane);
+
+		// Potentially very inefficient if the payload is large, but assumption is that if GEP is used like this, the payload is small.
+		// This never happens in the wild anyway.
+		auto *masked_copy = impl.allocate(spv::PseudoOpMaskedCopyMemory);
+		masked_copy->add_id(var_id);
+		masked_copy->add_id(impl.get_id_for_value(payload));
+
+		bool is_group_shared =
+			DXIL::AddressSpace(payload->getType()->getPointerAddressSpace()) == DXIL::AddressSpace::GroupShared;
+
+		if (is_group_shared && impl.execution_mode_meta.memory_model == spv::MemoryModelVulkan)
+		{
+			masked_copy->add_literal(0);
+			add_vkmm_access_qualifiers(impl, masked_copy, { true, true, spv::ScopeWorkgroup });
+		}
+
+		masked_copy->add_id(is_first_lane->id);
+
+		impl.add(masked_copy);
+
+		op->add_id(var_id);
+	}
 
 	impl.add(op);
 	return true;

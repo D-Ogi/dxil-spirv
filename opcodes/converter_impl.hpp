@@ -32,6 +32,7 @@
 #include "descriptor_qa.hpp"
 #include "opcodes.hpp"
 #include "dxil/dxil_ags.hpp"
+#include "dxil/dxil_linalg.hpp"
 #include "dxil/dxil_nvapi.hpp"
 
 #include "GLSL.std.450.h"
@@ -89,6 +90,7 @@ struct ReferenceVkMemoryModel
 {
 	bool non_private = false;
 	bool auto_visibility = false;
+	spv::Scope scope = spv::ScopeQueueFamily;
 };
 
 static inline DXIL::ComponentType raw_width_to_component_type(RawType type, RawWidth raw_width)
@@ -171,6 +173,7 @@ public:
 	bool wmma_rdna3_workaround = false;
 	bool wmma_conv_hack = false;
 	bool simulate_min16float_min_spec = false;
+	bool experimental_unstructured_control_flow = false;
 
 private:
 	GlobalConfiguration();
@@ -183,8 +186,10 @@ struct AccessTracking
 	bool has_atomic = false;
 	bool has_atomic_64bit = false;
 	bool has_nvapi_atomic_fp16bit = false;
+	bool has_nvapi_atomic_float = false;
 	bool has_counter = false;
 	bool dynamically_indexed_cbv = false;
+	bool has_buffer_sparse_feedback = false;
 
 	enum { MaxVecSize = 32 };
 
@@ -198,6 +203,22 @@ struct AccessTracking
 	{
 		assert(vecsize <= MaxVecSize && vecsize >= 1);
 		return (raw_access_buffer_declarations_vecsize[int(type)][int(width)] & 1u << (vecsize - 1)) != 0;
+	}
+
+	bool uses_raw_width(RawWidth width) const
+	{
+		for (auto &per_type : raw_access_buffer_declarations_vecsize)
+			if (per_type[unsigned(width)])
+				return true;
+		return false;
+	}
+
+	bool prefers_texel_buffer_alias() const
+	{
+		return has_buffer_sparse_feedback &&
+		       !uses_raw_width(RawWidth::B8) &&
+		       !uses_raw_width(RawWidth::B16) &&
+		       !uses_raw_width(RawWidth::B64);
 	}
 
 private:
@@ -221,6 +242,75 @@ struct Converter::Impl
 	LLVMBCParser *bitcode_reflection_parser;
 	SPIRVModule &spirv_module;
 
+	struct ExternalFunctionEntry
+	{
+		const LLVMBCParser *bitcode_parser = nullptr;
+		String defined_name;
+		String exported_mangled_name;
+		String exported_plain_name;
+		llvm::Function *def_func = nullptr;
+	};
+	Vector<ExternalFunctionEntry> external_functions;
+
+	struct ResolvedCallee
+	{
+		llvm::Function *def_func = nullptr;
+		bool ambiguous = false;
+	};
+	UnorderedMap<const llvm::Function *, ResolvedCallee> resolved_external_functions;
+
+	struct ModuleResourceTable
+	{
+		const llvm::Module *module = nullptr;
+		unsigned index_offset[4] = {};
+		const llvm::MDNode *type_metas[4] = {};
+	};
+	Vector<ModuleResourceTable> resource_tables;
+	UnorderedMap<const llvm::Module *, size_t> module_to_resource_table;
+	Vector<const llvm::MDNode *> unified_resource_md[4];
+	UnorderedSet<unsigned> active_external_resources[4];
+	const llvm::Module *current_module = nullptr;
+
+	struct ScopedModule
+	{
+		const llvm::Module *&slot;
+		const llvm::Module *prev;
+
+		ScopedModule(const llvm::Module *&slot_, const llvm::Module *mod)
+		    : slot(slot_)
+		    , prev(slot_)
+		{
+			slot = mod;
+		}
+
+		~ScopedModule()
+		{
+			slot = prev;
+		}
+	};
+
+	static const llvm::Module *get_function_module(const llvm::Function *func)
+	{
+		if (!func)
+			return nullptr;
+#ifdef HAVE_LLVMBC
+		return &func->getParent();
+#else
+		return func->getParent();
+#endif
+	}
+
+	const llvm::Module &get_current_module() const
+	{
+		return current_module ? *current_module : bitcode_parser.get_module();
+	}
+
+	static bool types_compatible(const llvm::Type *a, const llvm::Type *b, unsigned depth = 0);
+	llvm::Function *resolve_callee_function(llvm::Function *fn, bool *ambiguous = nullptr);
+	bool register_module_resource_table(const llvm::Module *mod);
+	unsigned map_local_resource_index(DXIL::ResourceType type, unsigned local_index) const;
+	void mark_external_resource_active(DXIL::ResourceType type, unsigned unified_index);
+
 	struct BlockMeta
 	{
 		explicit BlockMeta(llvm::BasicBlock *bb_)
@@ -241,44 +331,56 @@ struct Converter::Impl
 	Vector<std::pair<llvm::BasicBlock *, llvm::BasicBlock *>> skip_phi_preds;
 
 	ConvertedFunction convert_entry_point();
+	ConvertedFunction::Function create_rov_main_wrapper(CFGNodePool &pool);
 	CFGNode *convert_function(const Vector<llvm::BasicBlock *> &bbs, bool primary_code);
 	CFGNode *build_hull_passthrough_function(CFGNodePool &pool);
 	ConvertedFunction::Function build_hull_main(const Vector<llvm::BasicBlock *> &bbs,
 	                                            const Vector<llvm::BasicBlock *> &patch_bbs,
 	                                            CFGNodePool &pool,
 	                                            Vector<ConvertedFunction::Function> &leaves);
-	ConvertedFunction::Function build_rov_main(const Vector<llvm::BasicBlock *> &bbs,
-	                                           CFGNodePool &pool,
-	                                           Vector<ConvertedFunction::Function> &leaves);
 	ConvertedFunction::Function build_node_main(const Vector<llvm::BasicBlock *> &bbs,
 	                                            CFGNodePool &pool,
 	                                            Vector<ConvertedFunction::Function> &leaves);
-	void gather_function_dependencies(llvm::Function *caller, Vector<llvm::Function *> &funcs);
+	bool gather_function_dependencies(llvm::Function *caller, Vector<llvm::Function *> &funcs,
+	                                  UnorderedSet<llvm::Function *> &visiting);
 	bool build_callee_functions(CFGNodePool &pool, const Vector<llvm::Function *> &callees,
 	                            Vector<ConvertedFunction::Function> &leaves);
+
+	static constexpr uint32_t DXBCSubroutineNestingLimit = 32;
+	spv::Id subroutine_call_depth_var_id = 0;
+	spv::Id active_subroutine_saved_depth_id = 0;
+
+	bool is_eligible_dxilconv_subroutine(const llvm::Function *leaf_func,
+	                                     const llvm::Function *entry_func);
+	uint32_t compute_dxilconv_subroutine_depth_dfs(const llvm::Function *caller,
+	                                               const llvm::Function *entry_func,
+	                                               UnorderedMap<const llvm::Function *, uint32_t> &memo,
+	                                               UnorderedSet<const llvm::Function *> &in_stack);
+	uint32_t compute_max_dxilconv_subroutine_depth(const llvm::Function *entry_func,
+	                                               const Vector<llvm::Function *> &callees);
+	void build_dxilconv_subroutine_guard(CFGNodePool &pool, CFGNode *&out_guard_node,
+	                                     CFGNode *&out_inc_node, spv::Id &out_saved_depth_id);
 	spv::Id get_id_for_value(const llvm::Value *value, unsigned forced_integer_width = 0);
 	spv::Id get_id_for_constant(const llvm::Constant *constant, unsigned forced_width);
 	spv::Id get_padded_constant_array(spv::Id padded_type_id, const llvm::Constant *constant);
 	spv::Id get_id_for_undef(const llvm::UndefValue *undef);
-	spv::Id get_id_for_undef_constant(const llvm::UndefValue *undef);
 	void emit_patch_output_lowering(CFGNode *node);
 
-	Vector<llvm::BasicBlock *> build_function_bb_visit_order_legacy(llvm::Function *func, CFGNodePool &pool);
-	Vector<llvm::BasicBlock *> build_function_bb_visit_order_analysis(llvm::Function *func);
-	void build_function_bb_visit_order_inner_analysis(Vector<llvm::BasicBlock *> &bbs,
-	                                                  UnorderedSet<llvm::BasicBlock *> &visited,
-	                                                  llvm::BasicBlock *bb);
+	Vector<llvm::BasicBlock *> build_function_bb_visit_order(llvm::Function *func);
+	Vector<llvm::BasicBlock *> build_function_bb_visit_order_and_register(llvm::Function *func, CFGNodePool &pool);
 	void build_function_bb_visit_register(llvm::BasicBlock *bb, CFGNodePool &pool, String tag);
 
 	bool emit_stage_input_variables();
 	bool emit_stage_output_variables();
 	bool emit_patch_variables();
 	bool emit_other_variables();
-	bool emit_global_variables();
+	bool emit_global_variables(const Vector<llvm::Function *> &callees);
 	bool emit_incoming_payload();
 	bool emit_hit_attribute();
 	void emit_interpolation_decorations(spv::Id variable_id, DXIL::InterpolationMode mode);
 	void emit_builtin_interpolation_decorations(spv::Id variable_id, DXIL::Semantic semantic, DXIL::InterpolationMode mode);
+
+	spv::Id build_equivalent_u32_raw_type(const llvm::Type *type);
 
 	spv::ExecutionModel execution_model = spv::ExecutionModelMax;
 	bool execution_model_lib_target = false;
@@ -308,7 +410,7 @@ struct Converter::Impl
 	bool emit_execution_modes_fp_denorm_rounding();
 	bool emit_execution_modes_thread_wave_properties(const llvm::MDNode *num_threads);
 
-	bool analyze_instructions(llvm::Function *func);
+	bool analyze_instructions(llvm::Function *func, const Vector<llvm::BasicBlock *> &visit_order);
 	void analyze_instructions_post_execution_modes();
 	void mark_used_values(const llvm::Instruction *instruction);
 	void mark_used_value(const llvm::Value *value);
@@ -345,6 +447,8 @@ struct Converter::Impl
 		unsigned access_mask = 0;
 		// Effectively findMSB(access_mask) + 1
 		unsigned components = 0;
+		// For sparse feedback on root descriptors or SSBOs (when fallback is not available).
+		unsigned access_mask_is_undef = 0;
 		// If true, the composite was loaded as a vector, i.e. typed buffer or texture read.
 		bool forced_composite = true;
 	};
@@ -374,6 +478,7 @@ struct Converter::Impl
 	struct ExecutionModeMeta
 	{
 		unsigned stage_input_num_vertex = 0;
+		unsigned gs_input_patch_control_points = 0;
 		unsigned stage_output_num_vertex = 0;
 		unsigned stage_output_num_primitive = 0;
 		unsigned primitive_index_dimension = 0;
@@ -388,11 +493,13 @@ struct Converter::Impl
 		unsigned wave_size_min = 0;
 		unsigned wave_size_max = 0;
 		unsigned wave_size_preferred = 0;
+		unsigned group_shared_limit_bytes = 0;
 		unsigned heuristic_min_wave_size = 0;
 		unsigned heuristic_max_wave_size = 0;
 		bool declares_globallycoherent_uav = false;
 		bool declares_rov = false;
 		bool per_sample_shading = false;
+		DXIL::InterpolationMode frag_coord_interpolation = DXIL::InterpolationMode::Undefined;
 		bool waveops_include_helper_lanes = false;
 		bool needs_quad_derivatives = false;
 		String entry_point_name;
@@ -413,16 +520,18 @@ struct Converter::Impl
 
 	llvm::MDNode *entry_point_meta = nullptr;
 	bool emit_resources_global_mapping();
-	bool emit_resources_global_mapping(DXIL::ResourceType type, const llvm::MDNode *node);
+	bool emit_resources_global_mapping(DXIL::ResourceType type, const llvm::MDNode *node,
+	                                   unsigned index_offset = 0, bool is_primary = true);
 	bool emit_resources();
 	bool emit_global_heaps();
 	bool emit_descriptor_heap_introspection_buffer();
 	bool emit_descriptor_heap_size_ubo();
-	bool emit_srvs(const llvm::MDNode *srvs, const llvm::MDNode *refl);
-	bool emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *refl);
-	bool emit_cbvs(const llvm::MDNode *cbvs, const llvm::MDNode *refl);
-	bool emit_samplers(const llvm::MDNode *samplers, const llvm::MDNode *refl);
+	bool emit_srvs(const llvm::MDNode *srvs, const llvm::MDNode *refl, unsigned index_offset, bool external_module);
+	bool emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *refl, unsigned index_offset, bool external_module);
+	bool emit_cbvs(const llvm::MDNode *cbvs, const llvm::MDNode *refl, unsigned index_offset, bool external_module);
+	bool emit_samplers(const llvm::MDNode *samplers, const llvm::MDNode *refl, unsigned index_offset, bool external_module);
 	bool emit_shader_record_buffer();
+	bool declares_globally_coherent_images();
 	spv::Id emit_shader_record_buffer_block_type(bool physical_storage);
 	void register_resource_meta_reference(const llvm::MDOperand &operand, DXIL::ResourceType type, unsigned index);
 	void emit_root_constants(unsigned num_descriptors, unsigned num_constant_words);
@@ -462,6 +571,7 @@ struct Converter::Impl
 		bool root_descriptor = false;
 		bool coherent = false;
 		bool rov = false;
+		bool force_scalar_alignment = false;
 		DXIL::ResourceKind resource_kind = DXIL::ResourceKind::Invalid;
 		int local_root_signature_entry = -1;
 		ReferenceVkMemoryModel vkmm;
@@ -476,7 +586,7 @@ struct Converter::Impl
 		DXIL::ResourceType resource_type;
 		DXIL::ComponentType component_type;
 		AccessTracking tracking;
-		unsigned stride;
+		uint32_t stride;
 		bool coherent;
 		bool rov;
 		bool counter;
@@ -499,6 +609,7 @@ struct Converter::Impl
 	unsigned root_descriptor_count = 0;
 	unsigned root_constant_num_words = 0;
 	bool root_constant_arrayed = false;
+	bool can_feed_rasterizer = true;
 	unsigned patch_location_offset = ~0u;
 	unsigned descriptor_qa_counter = 0;
 	spv::Id primitive_index_array_id = 0;
@@ -535,13 +646,14 @@ struct Converter::Impl
 		DXIL::ResourceKind kind;
 		DXIL::ComponentType component_type;
 		unsigned raw_component_vecsize;
-		unsigned stride;
+		uint32_t stride;
 
 		spv::Id var_id;
 		Vector<RawDeclarationVariable> var_alias_group;
 		bool aliased;
 		bool non_uniform;
 		bool rov;
+		bool force_scalar_alignment;
 		ReferenceVkMemoryModel vkmm;
 
 		spv::StorageClass storage;
@@ -559,6 +671,7 @@ struct Converter::Impl
 	UnorderedMap<const llvm::Value *, spv::StorageClass> handle_to_storage_class;
 	UnorderedMap<const llvm::Value *, spv::Id> handle_to_robustness;
 	UnorderedSet<const llvm::Value *> needs_temp_storage_copy;
+	UnorderedSet<const llvm::GlobalVariable *> group_shared_raw_u32;
 
 	struct TempPayloadEntry
 	{
@@ -568,7 +681,8 @@ struct Converter::Impl
 	};
 	Vector<TempPayloadEntry> temp_payloads;
 
-	spv::StorageClass get_effective_storage_class(const llvm::Value *value, spv::StorageClass fallback) const;
+	spv::StorageClass get_effective_storage_class_fixed(const llvm::Value *value, spv::StorageClass fallback) const;
+	spv::StorageClass get_effective_storage_class_ptr_derived(const llvm::Value *value, spv::Id ptr_id) const;
 	bool get_needs_temp_storage_copy(const llvm::Value *value) const;
 	spv::Id get_temp_payload(spv::Id type, spv::StorageClass storage);
 
@@ -592,6 +706,7 @@ struct Converter::Impl
 		DXIL::ComponentType component_type;
 		unsigned semantic_offset;
 		DXIL::Semantic semantic;
+		spv::Id mirror_id = 0;
 	};
 
 	struct ElementPatchMeta : ElementMeta
@@ -617,6 +732,29 @@ struct Converter::Impl
 	UnorderedMap<uint32_t, ClipCullMeta> input_clip_cull_meta;
 	UnorderedMap<uint32_t, ClipCullMeta> output_clip_cull_meta;
 	void emit_builtin_decoration(spv::Id id, DXIL::Semantic semantic, spv::StorageClass storage);
+
+	struct GSPatchInputMeta
+	{
+		unsigned start_row = 0;
+		unsigned start_col = 0;
+		unsigned rows = 0;
+		unsigned cols = 0;
+		unsigned clip_cull_offset = 0;
+		DXIL::ComponentType component_type = DXIL::ComponentType::Invalid;
+		DXIL::Semantic semantic = DXIL::Semantic::User;
+	};
+
+	struct GSPatchRingMeta
+	{
+		spv::Id slot_var_id = 0;
+		spv::Id va_lo_spec_id = 0;
+		spv::Id va_hi_spec_id = 0;
+		spv::Id va_uvec2_spec_id = 0;
+		spv::Id stride_dwords_spec_id = 0;
+		spv::Id ring_ptr_type_id = 0;
+		spv::Id u32_ptr_type_id = 0;
+		UnorderedMap<uint32_t, GSPatchInputMeta> input_meta;
+	} gs_patch_ring;
 
 	struct NodeInputMeta
 	{
@@ -678,7 +816,7 @@ struct Converter::Impl
 	                            const llvm::Type *target_type, spv::Id override_value = 0);
 	spv::Id fixup_store_type_io(DXIL::ComponentType component_type, unsigned components, spv::Id value);
 	spv::Id fixup_store_type_atomic(DXIL::ComponentType component_type, unsigned components, spv::Id value);
-	spv::Id fixup_store_type_typed(DXIL::ComponentType component_type, unsigned components, spv::Id value);
+	spv::Id fixup_store_type_typed(DXIL::ComponentType component_type, unsigned components, spv::Id value, const llvm::Type *element_type);
 	spv::Id build_value_cast(spv::Id value_id, DXIL::ComponentType input_type, DXIL::ComponentType output_type,
 	                         unsigned components);
 	bool support_native_fp16_operations() const;
@@ -739,6 +877,9 @@ struct Converter::Impl
 		bool dual_source_blending = false;
 		unsigned rasterizer_sample_count = 0;
 		bool rasterizer_sample_count_spec_constant = true;
+		bool sample_count_center_pattern_bit = false;
+		bool mirror_position_output_location = false;
+		DebugBreakBehavior debug_break_behavior = DebugBreakBehavior::Default;
 		Vector<unsigned> output_swizzles;
 		String shader_source_file;
 		String entry_point;
@@ -800,6 +941,9 @@ struct Converter::Impl
 		bool nv_raw_access_chains = false;
 		bool wmma_fp8 = false;
 		bool nv_cooperative_matrix2_conversions = false;
+		OptionCooperativeMatrixMaintenance1Support coopmat1 = {};
+		bool linear_algebra = false;
+		bool bfloat16 = false;
 		bool ssbo_wraps_32bit_before_robustness = false;
 		bool raw_access_chain_wraps_32bit_before_robustness = false;
 		struct
@@ -811,6 +955,13 @@ struct Converter::Impl
 		unsigned physical_address_descriptor_stride = 1;
 		unsigned physical_address_descriptor_offset = 0;
 		unsigned force_subgroup_size = 0;
+
+		struct
+		{
+			uint32_t va_lo_spec_id = 1020;
+			uint32_t va_hi_spec_id = 1021;
+			uint32_t stride_dwords_spec_id = 1022;
+		} gs_patch_ring;
 
 		struct
 		{
@@ -844,11 +995,11 @@ struct Converter::Impl
 			bool fixup_rsqrt = false;
 			bool ignore_primitive_shading_rate = false;
 			bool robust_compute_quad_broadcast = false;
-			bool precise_fma = false;
 			bool clamp_wave_size_to_thread_group32 = false;
 			bool non_semantic_signal_concurrent_workgroup = false;
 			bool force_nonuniform = false;
 			bool force_denorm_preserve_fp16_conversions = false;
+			bool legacy_memory_model_coherent_images = false;
 		} quirks;
 
 		struct
@@ -886,6 +1037,8 @@ struct Converter::Impl
 			bool enable = false;
 
 			// If false and multiview is enabled, it only means we're interested in ViewID potentially ...
+			// This is somewhat deprecated by the global set_can_feed_rasterizer() call.
+			// For sane behavior, match the two enable bits if possible.
 			bool last_pre_rasterization_stage = false;
 
 			// One u32 spec constant mapping 16 ViewIndices back to ViewID.
@@ -1001,7 +1154,7 @@ struct Converter::Impl
 	struct RawBufferMeta
 	{
 		DXIL::ResourceKind kind;
-		unsigned stride;
+		uint32_t stride;
 	};
 	RawBufferMeta get_raw_buffer_meta(DXIL::ResourceType resource_type, unsigned meta_index);
 
@@ -1040,8 +1193,7 @@ struct Converter::Impl
 		bool has_group_shared_access = false;
 		bool needs_auto_group_shared_barriers = false;
 		bool require_wmma = false;
-		// Should just do this always, but don't want to nuke FOZ caches needlessly.
-		bool global_undefs = false;
+		bool require_linalg = false;
 
 		struct
 		{
@@ -1138,5 +1290,8 @@ struct Converter::Impl
 		StoragePool pool;
 		Vector<llvm::BasicBlock *> blocks;
 	} hit_object;
+
+	LinAlgState linalg;
+	const LinAlgModuleTypes *get_linalg_module_types();
 };
 } // namespace dxil_spv

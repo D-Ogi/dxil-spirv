@@ -23,6 +23,7 @@
  */
 
 #include "dxil_common.hpp"
+#include "NonSemanticDebugBreak.h"
 #include "logging.hpp"
 #include "opcodes/converter_impl.hpp"
 #include "spirv_module.hpp"
@@ -211,14 +212,13 @@ bool extract_raw_buffer_access_split(const llvm::Value *index, unsigned stride,
 			return false;
 	}
 
-	const llvm::ConstantInt *scale = nullptr;
 	const llvm::ConstantInt *bias = nullptr;
-	bool scale_log2 = false;
 	bool bias_is_add = false;
 	bool bias_negate = false;
+	uint64_t scale_factor = 1;
 	const llvm::Value *bias_expr = nullptr;
 
-	while (!scale && llvm::isa<llvm::BinaryOperator>(index))
+	while (scale_factor == 1 && llvm::isa<llvm::BinaryOperator>(index))
 	{
 		auto *binop = llvm::cast<llvm::BinaryOperator>(index);
 		auto *lhs = binop->getOperand(0);
@@ -228,17 +228,16 @@ bool extract_raw_buffer_access_split(const llvm::Value *index, unsigned stride,
 		              binop->getOpcode() == llvm::BinaryOperator::BinaryOps::Or ||
 		              binop->getOpcode() == llvm::BinaryOperator::BinaryOps::Xor))
 		{
-			// C - x is not x - C. Fold a Sub only when the constant is the right operand.
-			const llvm::ConstantInt *const_lhs = nullptr;
-			if (binop->getOpcode() != llvm::BinaryOperator::BinaryOps::Sub)
-				const_lhs = llvm::dyn_cast<llvm::ConstantInt>(lhs);
+			const auto *const_lhs = llvm::dyn_cast<llvm::ConstantInt>(lhs);
+			const auto *const_rhs = llvm::dyn_cast<llvm::ConstantInt>(rhs);
 
-			if (const_lhs)
+			// C - x is not x - C. Fold a Sub only when the constant is the right operand.
+			if (const_lhs && binop->getOpcode() != llvm::BinaryOperator::BinaryOps::Sub)
 			{
 				bias = const_lhs;
 				index = rhs;
 			}
-			else if (const auto *const_rhs = llvm::dyn_cast<llvm::ConstantInt>(rhs))
+			else if (const_rhs)
 			{
 				bias = const_rhs;
 				index = lhs;
@@ -259,40 +258,30 @@ bool extract_raw_buffer_access_split(const llvm::Value *index, unsigned stride,
 		{
 			if (const auto *const_rhs = llvm::dyn_cast<llvm::ConstantInt>(rhs))
 			{
-				scale = const_rhs;
+				scale_factor = 1ull << const_rhs->getUniqueInteger().getZExtValue();
 				index = lhs;
 			}
 			else
 				break;
-
-			scale_log2 = true;
 		}
 		else if (binop->getOpcode() == llvm::BinaryOperator::BinaryOps::Mul)
 		{
 			if (const auto *const_lhs = llvm::dyn_cast<llvm::ConstantInt>(lhs))
 			{
-				scale = const_lhs;
+				scale_factor = const_lhs->getUniqueInteger().getZExtValue();
 				index = rhs;
 			}
 			else if (const auto *const_rhs = llvm::dyn_cast<llvm::ConstantInt>(rhs))
 			{
-				scale = const_rhs;
+				scale_factor = const_rhs->getUniqueInteger().getZExtValue();
 				index = lhs;
 			}
 			else
 				break;
-
-			scale_log2 = false;
 		}
 		else
 			break;
 	}
-
-	uint64_t scale_factor = 1;
-	if (scale)
-		scale_factor = scale->getUniqueInteger().getZExtValue();
-	if (scale_log2)
-		scale_factor = 1ull << scale_factor;
 
 	// An Or or Xor with a constant is equal to an add only if no bit of the constant can be set in the
 	// other operand. The low ctz(scale) bits of x * scale are always zero, so the fold is exact only if
@@ -304,12 +293,12 @@ bool extract_raw_buffer_access_split(const llvm::Value *index, unsigned stride,
 		if ((bias->getUniqueInteger().getZExtValue() & ~known_zero_bits) != 0)
 		{
 			index = bias_expr;
-			scale = nullptr;
+			scale_factor = 1;
 			bias = nullptr;
 		}
 	}
 
-	if (!scale && !bias)
+	if (scale_factor == 1 && !bias)
 	{
 		// We cannot split anything, but we might be able to vectorize if the stride alone carries us.
 		if (stride % element_size == 0)
@@ -599,6 +588,12 @@ bool value_is_dx_op_instrinsic(const llvm::Value *value, DXIL::Op op)
 	return op == DXIL::Op(opcode);
 }
 
+bool value_is_ray_query(const llvm::Value *value)
+{
+	return value_is_dx_op_instrinsic(value, DXIL::Op::AllocateRayQuery) ||
+	       value_is_dx_op_instrinsic(value, DXIL::Op::AllocateRayQuery2);
+}
+
 bool value_depends_on_dx_op(const llvm::Value *value, DXIL::Op op)
 {
 	// Only find simple patterns that we need to care about.
@@ -685,9 +680,10 @@ void add_vkmm_access_qualifiers(Converter::Impl &impl, Operation *op, const Refe
 	uint32_t mm_argument_index = 0;
 	uint32_t mm_flags = 0;
 
-	switch (op->op)
+	switch (uint32_t(op->op))
 	{
 	case spv::OpLoad:
+	case spv::PseudoOpMaskedLoad:
 		if (vkmm.non_private)
 			mm_flags |= spv::MemoryAccessNonPrivatePointerMask;
 		if (vkmm.auto_visibility)
@@ -696,11 +692,25 @@ void add_vkmm_access_qualifiers(Converter::Impl &impl, Operation *op, const Refe
 		break;
 
 	case spv::OpStore:
+	case spv::PseudoOpMaskedStore:
 		if (vkmm.non_private)
 			mm_flags |= spv::MemoryAccessNonPrivatePointerMask;
 		if (vkmm.auto_visibility)
 			mm_flags |= spv::MemoryAccessMakePointerAvailableMask;
 		mm_argument_index = 2;
+		break;
+
+	case spv::OpCopyMemory:
+	case spv::PseudoOpMaskedCopyMemory:
+		if (vkmm.non_private)
+			mm_flags |= spv::MemoryAccessNonPrivatePointerMask;
+		if (vkmm.auto_visibility)
+		{
+			mm_flags |= op->num_arguments() == 2
+				            ? spv::MemoryAccessMakePointerAvailableMask
+				            : spv::MemoryAccessMakePointerVisibleMask;
+		}
+		mm_argument_index = op->num_arguments();
 		break;
 
 	case spv::OpCooperativeMatrixLoadKHR:
@@ -748,7 +758,7 @@ void add_vkmm_access_qualifiers(Converter::Impl &impl, Operation *op, const Refe
 			op->add_literal(mm_flags);
 
 		if (vkmm.auto_visibility)
-			op->add_id(impl.builder().makeUintConstant(spv::ScopeQueueFamily));
+			op->add_id(impl.builder().makeUintConstant(vkmm.scope));
 	}
 }
 
@@ -779,5 +789,49 @@ uint32_t log2i_floor(uint32_t value)
 			return uint32_t(i);
 	return 32;
 #endif
+}
+
+bool stage_supports_workgroups(Converter::Impl &impl)
+{
+	switch (impl.execution_model)
+	{
+	case spv::ExecutionModelGLCompute:
+	case spv::ExecutionModelMeshEXT:
+	case spv::ExecutionModelTaskEXT:
+		return true;
+
+	default:
+		return false;
+	}
+}
+
+bool emit_debug_break_instruction(Converter::Impl &impl, const llvm::CallInst *)
+{
+	switch (impl.options.debug_break_behavior)
+	{
+	case DebugBreakBehavior::AlwaysBreak:
+	{
+		auto &builder = impl.builder();
+		builder.addExtension("SPV_KHR_non_semantic_info");
+		spv::Id ext = builder.import("NonSemantic.DebugBreak");
+		auto *op = impl.allocate(spv::OpExtInst, builder.makeVoidType());
+		op->add_id(ext);
+		op->add_literal(NonSemanticDebugBreakDebugBreak);
+		impl.add(op);
+		return true;
+	}
+
+	case DebugBreakBehavior::Default:
+	case DebugBreakBehavior::ForceNop:
+	default:
+		// Runtime debugging is disabled/unavailable (HaltSupported == FALSE); lower to no-op.
+		return true;
+	}
+}
+
+bool emit_is_debugging_enabled_instruction(Converter::Impl &impl, const llvm::CallInst *instruction)
+{
+	impl.rewrite_value(instruction, impl.builder().makeBoolConstant(false));
+	return true;
 }
 } // namespace dxil_spv

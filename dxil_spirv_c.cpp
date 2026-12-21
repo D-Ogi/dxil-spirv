@@ -31,6 +31,7 @@
 #include "llvm_bitcode_parser.hpp"
 #include "logging.hpp"
 #include "spirv_module.hpp"
+#include "opcodes/converter_impl.hpp"
 #include <string.h>
 #include <new>
 
@@ -41,6 +42,11 @@ void dxil_spv_get_version(unsigned *major, unsigned *minor, unsigned *patch)
 	*major = DXIL_SPV_API_VERSION_MAJOR;
 	*minor = DXIL_SPV_API_VERSION_MINOR;
 	*patch = DXIL_SPV_API_VERSION_PATCH;
+}
+
+dxil_spv_bool dxil_spv_supports_linear_algebra_translation(void)
+{
+	return DXIL_SPV_TRUE;
 }
 
 struct dxil_spv_parsed_blob_s
@@ -63,6 +69,12 @@ struct dxil_spv_parsed_blob_s
 		Vector<NodeOutputData> node_outputs;
 	};
 	Vector<EntryPoint> entry_points;
+	struct DefinedFunction
+	{
+		String mangled;
+		String demangled;
+	};
+	Vector<DefinedFunction> defined_functions;
 };
 
 struct Remapper : ResourceRemappingInterface
@@ -74,7 +86,18 @@ struct Remapper : ResourceRemappingInterface
 		vk_binding.root_constant_index = c_vk_binding.root_constant_index;
 		vk_binding.bindless.use_heap = bool(c_vk_binding.bindless.use_heap);
 		vk_binding.bindless.heap_root_offset = c_vk_binding.bindless.heap_root_offset;
-		vk_binding.descriptor_type = static_cast<VulkanDescriptorType>(c_vk_binding.descriptor_type);
+
+		if (c_vk_binding.descriptor_type == DXIL_SPV_VULKAN_DESCRIPTOR_TYPE_SSBO_SCALAR_ALIGNED)
+		{
+			vk_binding.descriptor_type = VulkanDescriptorType::SSBO;
+			vk_binding.force_scalar_alignment = true;
+		}
+		else
+		{
+			vk_binding.descriptor_type = static_cast<VulkanDescriptorType>(c_vk_binding.descriptor_type);
+			// Only relevant for SRV/UAV raw buffers. CBV is always aligned.
+			vk_binding.force_scalar_alignment = vk_binding.descriptor_type == VulkanDescriptorType::BufferDeviceAddress;
+		}
 	}
 
 	bool remap_srv(const D3DBinding &binding, VulkanSRVBinding &vk_binding) override
@@ -396,6 +419,7 @@ struct dxil_spv_converter_s
 	Remapper remapper;
 
 	Vector<LocalRootParameter> local_root_parameters;
+	Vector<ExternalFunction> external_functions;
 
 	Vector<std::unique_ptr<OptionBase>> options;
 
@@ -412,12 +436,15 @@ struct dxil_spv_converter_s
 	bool active_table = false;
 	bool uses_subgroup_size = false;
 	bool is_multiview_compatible = false;
+	bool can_feed_rasterizer = true;
 	uint32_t workgroup_size[3] = {};
 	uint32_t patch_vertex_count = 0;
+	uint32_t gs_input_patch_control_points = 0;
     uint32_t patch_location_offset = UINT32_MAX;
 	uint32_t wave_size_min = 0;
 	uint32_t wave_size_max = 0;
 	uint32_t wave_size_preferred = 0;
+	uint32_t group_shared_limit_bytes = 0;
 	uint32_t heuristic_min_wave_size = 0;
 	uint32_t heuristic_max_wave_size = 0;
 	Vector<std::pair<unsigned, unsigned>> root_parameter_mappings;
@@ -464,6 +491,11 @@ dxil_spv_result dxil_spv_parse_dxil_blob(const void *data, size_t size, dxil_spv
 			Converter::get_node_outputs(parsed->bc, name.c_str())
 		});
 	}
+
+	auto func_names = Converter::get_defined_functions(parsed->bc);
+	parsed->defined_functions.reserve(func_names.size());
+	for (auto &name : func_names)
+		parsed->defined_functions.push_back({ name, demangle_entry_point(name) });
 
 	*blob = parsed;
 	return DXIL_SPV_SUCCESS;
@@ -521,6 +553,11 @@ dxil_spv_result dxil_spv_parse_dxil(const void *data, size_t size, dxil_spv_pars
 			Converter::get_node_outputs(parsed->bc, name.c_str())
 		});
 	}
+
+	auto func_names = Converter::get_defined_functions(parsed->bc);
+	parsed->defined_functions.reserve(func_names.size());
+	for (auto &name : func_names)
+		parsed->defined_functions.push_back({ name, demangle_entry_point(name) });
 
 	*blob = parsed;
 	return DXIL_SPV_SUCCESS;
@@ -580,16 +617,65 @@ dxil_spv_result dxil_spv_parsed_blob_get_entry_index_by_name(dxil_spv_parsed_blo
                                                              const char *entry,
                                                              unsigned *index)
 {
-    for (size_t i = 0, n = blob->entry_points.size(); i < n; i++)
+	if (!blob || !entry || !index)
+		return DXIL_SPV_ERROR_INVALID_ARGUMENT;
+
+	bool mangled = is_mangled_entry_point(entry);
+	for (size_t i = 0, n = blob->entry_points.size(); i < n; i++)
 	{
-        if (blob->entry_points[i].demangled == entry || blob->entry_points[i].mangled == entry)
-        {
-            *index = unsigned(i);
-            return DXIL_SPV_SUCCESS;
-        }
+		if (mangled ? mangled_entry_points_equal(blob->entry_points[i].mangled.c_str(), entry)
+		            : (blob->entry_points[i].demangled == entry))
+		{
+			*index = unsigned(i);
+			return DXIL_SPV_SUCCESS;
+		}
 	}
 
-    return DXIL_SPV_ERROR_GENERIC;
+	return DXIL_SPV_ERROR_GENERIC;
+}
+
+dxil_spv_bool dxil_spv_parsed_blob_has_function(dxil_spv_parsed_blob blob, const char *entry)
+{
+	if (!blob || !entry)
+		return DXIL_SPV_FALSE;
+
+	return Converter::has_function(blob->bc, entry) ? DXIL_SPV_TRUE : DXIL_SPV_FALSE;
+}
+
+dxil_spv_result dxil_spv_parsed_blob_get_num_functions(dxil_spv_parsed_blob blob, unsigned *count)
+{
+	if (!blob || !count)
+		return DXIL_SPV_ERROR_INVALID_ARGUMENT;
+	*count = unsigned(blob->defined_functions.size());
+	return DXIL_SPV_SUCCESS;
+}
+
+dxil_spv_result dxil_spv_parsed_blob_get_function_name(dxil_spv_parsed_blob blob,
+                                                       unsigned index,
+                                                       const char **mangled_name)
+{
+	if (!blob || !mangled_name || index >= blob->defined_functions.size())
+		return DXIL_SPV_ERROR_INVALID_ARGUMENT;
+	*mangled_name = blob->defined_functions[index].mangled.c_str();
+	return DXIL_SPV_SUCCESS;
+}
+
+dxil_spv_result dxil_spv_parsed_blob_get_function_demangled_name(dxil_spv_parsed_blob blob,
+                                                                 unsigned index,
+                                                                 const char **demangled_name)
+{
+	if (!blob || !demangled_name || index >= blob->defined_functions.size())
+		return DXIL_SPV_ERROR_INVALID_ARGUMENT;
+	*demangled_name = blob->defined_functions[index].demangled.c_str();
+	return DXIL_SPV_SUCCESS;
+}
+
+dxil_spv_bool dxil_spv_parsed_blob_entry_has_external_calls(dxil_spv_parsed_blob blob, const char *entry)
+{
+	if (!blob)
+		return DXIL_SPV_FALSE;
+
+	return Converter::entry_has_external_calls(blob->bc, entry) ? DXIL_SPV_TRUE : DXIL_SPV_FALSE;
 }
 
 dxil_spv_result dxil_spv_parsed_blob_get_num_entry_points(dxil_spv_parsed_blob blob, unsigned *count)
@@ -618,7 +704,7 @@ dxil_spv_result dxil_spv_parsed_blob_get_entry_point_export_index(dxil_spv_parse
 	auto &mangled = blob->entry_points[index].mangled;
 	for (size_t i = 0, n = blob->rdat_function_names.size(); i < n; i++)
 	{
-		if (blob->rdat_function_names[i] == mangled)
+		if (mangled_entry_points_equal(blob->rdat_function_names[i].c_str(), mangled.c_str()))
 		{
 			*export_index = unsigned(i);
 			return DXIL_SPV_SUCCESS;
@@ -774,6 +860,27 @@ void dxil_spv_converter_set_entry_point(dxil_spv_converter converter, const char
 		converter->entry_point.clear();
 }
 
+dxil_spv_result dxil_spv_converter_add_external_function(dxil_spv_converter converter,
+                                                         const dxil_spv_external_function *external_function)
+{
+	if (!converter || !external_function || !external_function->blob ||
+	    !external_function->defined_name || !external_function->defined_name[0])
+	{
+		return DXIL_SPV_ERROR_INVALID_ARGUMENT;
+	}
+
+	ExternalFunction func = {};
+	func.bitcode_parser = &external_function->blob->bc;
+	func.defined_name = external_function->defined_name;
+	if (external_function->exported_mangled_name)
+		func.exported_mangled_name = external_function->exported_mangled_name;
+	if (external_function->exported_plain_name)
+		func.exported_plain_name = external_function->exported_plain_name;
+
+	converter->external_functions.push_back(std::move(func));
+	return DXIL_SPV_SUCCESS;
+}
+
 dxil_spv_result dxil_spv_converter_run(dxil_spv_converter converter)
 {
 	SPIRVModule module;
@@ -787,6 +894,7 @@ dxil_spv_result dxil_spv_converter_run(dxil_spv_converter converter)
 
 	if (converter->patch_location_offset != UINT32_MAX)
 		dxil_converter.set_patch_location_offset(converter->patch_location_offset);
+	dxil_converter.set_can_feed_rasterizer(converter->can_feed_rasterizer);
 
 	for (auto &mapping : converter->root_parameter_mappings)
 		dxil_converter.add_root_parameter_mapping(mapping.first, mapping.second);
@@ -819,6 +927,9 @@ dxil_spv_result dxil_spv_converter_run(dxil_spv_converter converter)
 		}
 	}
 
+	for (auto &ext_func : converter->external_functions)
+		dxil_converter.add_external_function(ext_func);
+
 	auto entry_point = dxil_converter.convert_entry_point();
 
 	if (entry_point.entry.entry == nullptr)
@@ -828,16 +939,41 @@ dxil_spv_result dxil_spv_converter_run(dxil_spv_converter converter)
 	}
 
 	{
-		dxil_spv::CFGStructurizer structurizer(entry_point.entry.entry, *entry_point.node_pool, module);
+		CFGStructurizer structurizer(entry_point.entry.entry, *entry_point.node_pool, module);
 
 		module.set_entry_build_point(entry_point.entry.func);
 
 		if (entry_point.entry.is_structured)
 			structurizer.run_trivial();
+		else if (GlobalConfiguration::get().experimental_unstructured_control_flow)
+			structurizer.run_experimental_unstructured();
 		else
-			structurizer.run();
+			structurizer.run_structurizer();
 
-		module.emit_entry_point_function_body(structurizer);
+		if (entry_point.entry.fixup_passes.fixup_loop_header_undef_phis)
+			structurizer.fixup_loop_header_undef_phis();
+		if (entry_point.entry.fixup_passes.flatten_subgroup_shuffles)
+			structurizer.flatten_subgroup_shuffles();
+
+		if (entry_point.entry.fixup_passes.rewrite_auto_group_shared_barrier)
+			structurizer.rewrite_auto_group_shared_barrier();
+
+		if (entry_point.entry.fixup_passes.stage_io_analysis)
+			structurizer.fixup_partial_stage_output_writes();
+
+		if (entry_point.entry.fixup_passes.rov_analysis && !structurizer.rewrite_rov_lock_region())
+		{
+			auto wrapped_main = dxil_converter.create_rov_main_wrapper(*entry_point.node_pool);
+			module.emit_leaf_function_body(wrapped_main.func, structurizer);
+
+			CFGStructurizer dummy_struct(wrapped_main.entry, *entry_point.node_pool, module);
+			dummy_struct.run_trivial();
+			module.emit_entry_point_function_body(dummy_struct);
+		}
+		else
+		{
+			module.emit_entry_point_function_body(structurizer);
+		}
 	}
 
 	for (auto &leaf : entry_point.leaf_functions)
@@ -847,13 +983,15 @@ dxil_spv_result dxil_spv_converter_run(dxil_spv_converter converter)
 			LOGE("Leaf function is nullptr!\n");
 			return DXIL_SPV_ERROR_GENERIC;
 		}
-		dxil_spv::CFGStructurizer structurizer(leaf.entry, *entry_point.node_pool, module);
+		CFGStructurizer structurizer(leaf.entry, *entry_point.node_pool, module);
 		module.set_entry_build_point(leaf.func);
 
 		if (leaf.is_structured)
 			structurizer.run_trivial();
+		else if (GlobalConfiguration::get().experimental_unstructured_control_flow)
+			structurizer.run_experimental_unstructured();
 		else
-			structurizer.run();
+			structurizer.run_structurizer();
 
 		module.emit_leaf_function_body(leaf.func, structurizer);
 	}
@@ -871,9 +1009,11 @@ dxil_spv_result dxil_spv_converter_run(dxil_spv_converter converter)
 	                                        converter->workgroup_size[1],
 	                                        converter->workgroup_size[2]);
 	dxil_converter.get_compute_wave_size_range(converter->wave_size_min, converter->wave_size_max, converter->wave_size_preferred);
+	converter->group_shared_limit_bytes = dxil_converter.get_group_shared_limit_bytes();
 	converter->heuristic_min_wave_size = dxil_converter.get_compute_heuristic_min_wave_size();
 	converter->heuristic_max_wave_size = dxil_converter.get_compute_heuristic_max_wave_size();
 	converter->patch_vertex_count = dxil_converter.get_patch_vertex_count();
+	converter->gs_input_patch_control_points = dxil_converter.get_gs_input_patch_control_points();
 	converter->patch_location_offset = dxil_converter.get_patch_location_offset();
 	for (int i = 0; i < int(ShaderFeature::Count); i++)
 		converter->shader_feature_used[i] = dxil_converter.shader_requires_feature(ShaderFeature(i));
@@ -1523,6 +1663,75 @@ dxil_spv_result dxil_spv_converter_add_option(dxil_spv_converter converter, cons
 		break;
 	}
 
+	case DXIL_SPV_OPTION_GS_PATCH_RING:
+	{
+		OptionGSPatchRing helper;
+		auto *ring = reinterpret_cast<const dxil_spv_option_gs_patch_ring *>(option);
+		helper.va_lo_spec_id = ring->va_lo_spec_id;
+		helper.va_hi_spec_id = ring->va_hi_spec_id;
+		helper.stride_dwords_spec_id = ring->stride_dwords_spec_id;
+		converter->options.emplace_back(duplicate(helper));
+		break;
+	}
+
+	case DXIL_SPV_OPTION_SAMPLE_COUNT_CENTER_PATTERN_BIT:
+	{
+		OptionSampleCountCenterPatternBit helper;
+		auto *opt = reinterpret_cast<const dxil_spv_option_sample_count_center_pattern_bit *>(option);
+		helper.enabled = opt->enabled == DXIL_SPV_TRUE;
+		converter->options.emplace_back(duplicate(helper));
+		break;
+	}
+
+	case DXIL_SPV_OPTION_MIRROR_POSITION_OUTPUT_LOCATION:
+	{
+		OptionMirrorPositionOutputLocation helper;
+		auto *opt = reinterpret_cast<const dxil_spv_option_mirror_position_output_location *>(option);
+		helper.enabled = opt->enabled == DXIL_SPV_TRUE;
+		converter->options.emplace_back(duplicate(helper));
+		break;
+	}
+
+	case DXIL_SPV_OPTION_DEBUG_BREAK_BEHAVIOR:
+	{
+		OptionDebugBreakBehavior helper;
+		auto *opt = reinterpret_cast<const dxil_spv_option_debug_break_behavior *>(option);
+		switch (opt->behavior)
+		{
+		case DXIL_SPV_DEBUG_BREAK_BEHAVIOR_DEFAULT:
+			helper.behavior = DebugBreakBehavior::Default;
+			break;
+		case DXIL_SPV_DEBUG_BREAK_BEHAVIOR_ALWAYS_BREAK:
+			helper.behavior = DebugBreakBehavior::AlwaysBreak;
+			break;
+		case DXIL_SPV_DEBUG_BREAK_BEHAVIOR_FORCE_NOP:
+			helper.behavior = DebugBreakBehavior::ForceNop;
+			break;
+		default:
+			return DXIL_SPV_ERROR_INVALID_ARGUMENT;
+		}
+		converter->options.emplace_back(duplicate(helper));
+		break;
+	}
+
+	case DXIL_SPV_OPTION_LINEAR_ALGEBRA_SUPPORT:
+	{
+		OptionLinearAlgebraSupport helper;
+		auto *linalg = reinterpret_cast<const dxil_spv_option_linear_algebra_support *>(option);
+		helper.enabled = linalg->enabled == DXIL_SPV_TRUE;
+		converter->options.emplace_back(duplicate(helper));
+		break;
+	}
+
+	case DXIL_SPV_OPTION_BFLOAT16_SUPPORT:
+	{
+		OptionBfloat16Support helper;
+		auto *bf16 = reinterpret_cast<const dxil_spv_option_bfloat16_support *>(option);
+		helper.enabled = bf16->enabled == DXIL_SPV_TRUE;
+		converter->options.emplace_back(duplicate(helper));
+		break;
+	}
+
 	case DXIL_SPV_OPTION_VIEW_INSTANCING:
 	{
 		OptionViewInstancing helper;
@@ -1594,6 +1803,19 @@ dxil_spv_result dxil_spv_converter_add_option(dxil_spv_converter converter, cons
 		OptionConservativeSSBOVectorization helper;
 		auto *cons = reinterpret_cast<const dxil_spv_option_conservative_ssbo_vectorization *>(option);
 		helper.enabled = cons->enabled == DXIL_SPV_TRUE;
+
+		converter->options.emplace_back(duplicate(helper));
+		break;
+	}
+
+	case DXIL_SPV_OPTION_COOPERATIVE_MATRIX_MAINTENANCE_1_SUPPORT:
+	{
+		OptionCooperativeMatrixMaintenance1Support helper;
+		auto *wmma = reinterpret_cast<const dxil_spv_option_cooperative_matrix_maintenance1_support *>(option);
+		helper.reductions = wmma->reductions;
+		helper.conversions = wmma->conversions;
+		helper.per_element_operations = wmma->per_element_operations;
+		helper.get_coordinate = wmma->get_coordinate;
 
 		converter->options.emplace_back(duplicate(helper));
 		break;
@@ -1706,6 +1928,12 @@ void dxil_spv_converter_set_patch_location_offset(
 	converter->patch_location_offset = offset;
 }
 
+void dxil_spv_converter_set_can_feed_rasterizer(
+		dxil_spv_converter converter, dxil_spv_bool enable)
+{
+	converter->can_feed_rasterizer = enable == DXIL_SPV_TRUE;
+}
+
 unsigned dxil_spv_parsed_blob_get_num_rdat_subobjects(dxil_spv_parsed_blob blob)
 {
 	return unsigned(blob->rdat_subobjects.size());
@@ -1761,6 +1989,16 @@ dxil_spv_result dxil_spv_converter_get_compute_wave_size_range(
 	return DXIL_SPV_SUCCESS;
 }
 
+dxil_spv_result dxil_spv_converter_get_group_shared_limit_bytes(
+	dxil_spv_converter converter, unsigned *limit_bytes)
+{
+	if (!converter || !limit_bytes)
+		return DXIL_SPV_ERROR_INVALID_ARGUMENT;
+
+	*limit_bytes = converter->group_shared_limit_bytes;
+	return DXIL_SPV_SUCCESS;
+}
+
 dxil_spv_result dxil_spv_converter_get_compute_heuristic_max_wave_size(
     dxil_spv_converter converter, unsigned *wave_size)
 {
@@ -1779,6 +2017,13 @@ dxil_spv_result dxil_spv_converter_get_patch_vertex_count(
 		dxil_spv_converter converter, unsigned *patch_vertices)
 {
 	*patch_vertices = converter->patch_vertex_count;
+	return DXIL_SPV_SUCCESS;
+}
+
+dxil_spv_result dxil_spv_converter_get_gs_input_patch_control_points(
+		dxil_spv_converter converter, unsigned *control_points)
+{
+	*control_points = converter->gs_input_patch_control_points;
 	return DXIL_SPV_SUCCESS;
 }
 
