@@ -2502,7 +2502,7 @@ bool Converter::Impl::emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *re
 				builder.addDecoration(id, spv::DecorationBinding, vulkan_binding.buffer_binding.binding);
 				if (!access_meta.has_read)
 					builder.addDecoration(id, spv::DecorationNonReadable);
-				if (!access_meta.has_written)
+				if (!access_meta.has_written && !globally_coherent)
 					builder.addDecoration(id, spv::DecorationNonWritable);
 				if (globally_coherent && execution_mode_meta.memory_model == spv::MemoryModelGLSL450)
 					builder.addDecoration(id, spv::DecorationCoherent);
@@ -3710,11 +3710,35 @@ bool Converter::Impl::emit_global_heaps()
 			info.uav_coherent = annotation->coherent || annotation->rov;
 			info.uav_read = annotation->tracking.has_read;
 			info.uav_written = annotation->tracking.has_written;
+
 			if (!get_uav_image_format(annotation->resource_kind, actual_component_type,
 			                          annotation->tracking, info.format))
 			{
 				return false;
 			}
+
+			// Assume full aliasing behavior.
+			// Need to do this after asserting image format for FL 11.1.
+			if (shader_analysis.require_uav_thread_group_coherence)
+			{
+				// Be a bit careful with just assuming memory can be read if we don't have the feature.
+				if ((annotation->resource_kind != DXIL::ResourceKind::RawBuffer &&
+				     annotation->resource_kind != DXIL::ResourceKind::StructuredBuffer) &&
+				    options.typed_uav_read_without_format)
+				{
+					annotation->tracking.has_read = true;
+					info.uav_read = true;
+				}
+
+				// Assume the memory could be written to at the very least.
+				annotation->tracking.has_written = true;
+				info.uav_written = true;
+				info.aliased = true;
+			}
+
+			// Coherence is meaningless unless the memory is marked writable in this module.
+			if (info.uav_coherent)
+				info.uav_written = true;
 		}
 
 		unsigned stride = annotation->stride;
@@ -3836,7 +3860,8 @@ bool Converter::Impl::emit_global_heaps()
 		info.desc_set = vulkan_binding.descriptor_set;
 		info.binding = vulkan_binding.binding;
 		info.descriptor_type = vulkan_binding.descriptor_type;
-		info.aliased = aliased_access.requires_alias_decoration;
+		if (aliased_access.requires_alias_decoration)
+			info.aliased = true;
 		info.debug.stride = annotation->stride;
 
 		annotation->reference.bindless = true;
