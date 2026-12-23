@@ -1,0 +1,26 @@
+dxil-spirv, a library of the Direct3D 12 engine of Nagi (amdgpu-wddm)
+
+This product uses vkd3d-proton with changes for Nagi (amdgpu-wddm), https://github.com/D-Ogi/vkd3d-proton, under the GNU Lesser General Public License, version 2.1 or later.
+
+dxil-spirv keeps the MIT license of its authors. LICENSE.MIT holds that text, and each file names its own terms.
+
+This library goes into amdgpu_wddm_vkd3d.dll as a static subproject, and that engine is under the GNU Lesser General
+Public License, version 2.1 or later. The changes of D-Ogi and the files that D-Ogi added are therefore under the same
+license, LGPL-2.1-or-later, and LICENSE.LGPL-2.1 holds that text.
+
+A file of dxil-spirv with changes of D-Ogi keeps the notice and the license of its author, with one line under them
+that names the changes and the dates of the first and of the last change. A file that D-Ogi added carries the
+copyright line of D-Ogi and one SPDX-License-Identifier: LGPL-2.1-or-later. A file that holds no content of D-Ogi is
+unchanged.
+
+Submodules of this repository, which carry their own licenses and notices:
+  subprojects/dxbc-spirv (https://github.com/doitsujin/dxbc-spirv) at commit ffb2ce3d07acbeebcc0599a6de97c6972a5cea4e
+  third_party/SPIRV-Cross (https://github.com/KhronosGroup/SPIRV-Cross) at commit c8eacd0f807daa80d7c80762eda6343b03f50c9b
+  third_party/SPIRV-Tools (https://github.com/KhronosGroup/SPIRV-Tools) at commit ce1291d6b94ff29a7421c8bb9a67c3c2bc224f79
+  third_party/spirv-headers (https://github.com/KhronosGroup/SPIRV-Headers) at commit f6f78c717057ac7f5f3ea021f3f962aaf9d4da7e
+
+Revision 8894a8c60440fcbd02c7ee313ba2cd3f230dc03b and every earlier revision keep the MIT terms for the changes of
+D-Ogi. That covers every release up to and including tester.39v10. The new terms apply from the revision that adds
+this file.
+
+Required Notice: Unofficial community project, not affiliated with or endorsed by AMD, ASRock or Microsoft. Genuine releases are published only by D-Ogi, as source code with signed checksums (see SECURITY.md). Tester pre-releases are binary zips published by D-Ogi on the GitHub releases page of D-Ogi/amdgpu-wddm, with their SHA256 in the release notes and in manifest.json. A binary obtained anywhere else does not come from this project.

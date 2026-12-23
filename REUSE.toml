@@ -1,0 +1,60 @@
+# REUSE 3.3. The files of this fork whose bytes must not change, and that therefore carry no
+# licence comment: test input that a compiler reads and reference output that a test compares byte
+# for byte. Every other file of D-Ogi in this fork names its licence in its own first lines.
+#
+# tools/quality/licence_tags.py of https://github.com/D-Ogi/amdgpu-wddm reads this file. It never
+# changes a file that an entry here matches, and its gate fails when an entry matches no file.
+#
+# This file states the licence of the files of D-Ogi only. A file that D-Ogi did not change is not
+# listed, and keeps the terms that it states itself.
+
+version = 1
+SPDX-PackageName = "dxil-spirv, the fork for Nagi (amdgpu-wddm)"
+SPDX-PackageSupplier = "D-Ogi <6542335+D-Ogi@users.noreply.github.com>"
+SPDX-PackageDownloadLocation = "https://github.com/D-Ogi/dxil-spirv"
+
+# The pull request template, which holds the box about the contribution terms of D-Ogi.
+[[annotations]]
+path = [".github/pull_request_template.md"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 D-Ogi"
+SPDX-License-Identifier = "LGPL-2.1-or-later"
+[[annotations]]
+path = [
+  "reference/shaders/asm/lib-unbound-cbv.refused.dxil",
+  "reference/shaders/asm/sm610-opcode-312.refused.dxil",
+  "reference/shaders/asm/sm610-opcode-313.refused.dxil",
+  "reference/shaders/asm/sm610-opcode-334.refused.dxil",
+  "reference/shaders/resources/raw-buffer-index-folding-overlap.comp",
+  "reference/shaders/resources/raw-buffer-index-folding-overlap.ssbo.comp",
+  "reference/shaders/resources/raw-buffer-index-folding.comp",
+  "reference/shaders/resources/raw-buffer-index-folding.ssbo.comp",
+  "reference/shaders/resources/tbuffer.frag",
+  "reference/shaders/resources/texture-buffer-heap.sm66.frag",
+  "reference/shaders/resources/texture-buffer.frag",
+  "shaders/asm/lib-unbound-cbv.refused.dxil",
+  "shaders/asm/sm610-opcode-312.refused.dxil",
+  "shaders/asm/sm610-opcode-313.refused.dxil",
+  "shaders/asm/sm610-opcode-334.refused.dxil",
+  "shaders/resources/raw-buffer-index-folding-overlap.comp",
+  "shaders/resources/raw-buffer-index-folding-overlap.ssbo.comp",
+  "shaders/resources/raw-buffer-index-folding.comp",
+  "shaders/resources/raw-buffer-index-folding.ssbo.comp",
+  "shaders/resources/tbuffer.frag",
+  "shaders/resources/texture-buffer-heap.sm66.frag",
+  "shaders/resources/texture-buffer.frag",
+  "tests/ser-values/ArrayLive.hlsl",
+  "tests/ser-values/CopyLive.hlsl",
+  "tests/ser-values/CopyReference.spvasm",
+  "tests/ser-values/DirectPayloadControl.hlsl",
+  "tests/ser-values/HelperLive.hlsl",
+  "tests/ser-values/HintOnly.hlsl",
+  "tests/ser-values/LoopLive.hlsl",
+  "tests/ser-values/TempAlias.ll",
+  "tests/ser-values/TwoPhi.hlsl",
+  "tests/ser-values/UnboundPhi.hlsl",
+  "tests/ser-values/UnboundRoot.hlsl",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 D-Ogi"
+SPDX-License-Identifier = "LGPL-2.1-or-later OR PolyForm-Noncommercial-1.0.0"
