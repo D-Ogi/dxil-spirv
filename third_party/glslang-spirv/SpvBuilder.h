@@ -1,5 +1,3 @@
-/* Changes for Nagi (amdgpu-wddm), 2026-10-31 to 2026-12-21: Copyright (c) 2026 D-Ogi. GNU LGPL 2.1 or later, see NOTICE. */
-
 //
 // Copyright (C) 2014-2015 LunarG, Inc.
 // Copyright (C) 2015-2016 Google, Inc.
@@ -42,6 +40,7 @@
 //
 // A Builder has a 1:1 relationship with a SPIR-V module.
 //
+/* Changes for Nagi (amdgpu-wddm), 2026-10-31 to 2026-12-15: Copyright (c) 2026 D-Ogi. GNU LGPL 2.1 or later, see NOTICE. */
 
 #pragma once
 #ifndef SpvBuilder_H

@@ -19,6 +19,11 @@ path = [".github/pull_request_template.md"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 D-Ogi"
 SPDX-License-Identifier = "LGPL-2.1-or-later"
+
+# Test input and reference output of this fork, each file added by D-Ogi and in no version of the
+# upstream project. The whole of each file is ours, so the GNU LGPL 2.1 or later covers it alone:
+# the engine of Nagi is one work under that licence, and a choice of terms inside it would say the
+# opposite.
 [[annotations]]
 path = [
   "reference/shaders/asm/lib-unbound-cbv.refused.dxil",
@@ -57,4 +62,4 @@ path = [
 ]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 D-Ogi"
-SPDX-License-Identifier = "LGPL-2.1-or-later OR PolyForm-Noncommercial-1.0.0"
+SPDX-License-Identifier = "LGPL-2.1-or-later"

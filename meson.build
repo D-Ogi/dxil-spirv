@@ -1,4 +1,4 @@
-# Changes for Nagi (amdgpu-wddm), 2026-12-13 to 2026-12-21: Copyright (c) 2026 D-Ogi. GNU LGPL 2.1 or later, see NOTICE.
+# Changes for Nagi (amdgpu-wddm), 2026-12-13 to 2026-12-17: Copyright (c) 2026 D-Ogi. GNU LGPL 2.1 or later, see NOTICE.
 
 project('dxil-spirv', ['cpp'], version : '0.0', meson_version : '>= 0.49', default_options : ['b_ndebug=if-release'])
 
