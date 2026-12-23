@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 the amdgpu-wddm fork of dxil-spirv
- * SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+ * SPDX-License-Identifier: LGPL-2.1-or-later
  *
  * Host regression tests for view instancing:
  * 1. HS/DS patch constant non-tessellation-factor system values are demoted to User

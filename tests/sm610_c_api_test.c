@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 the amdgpu-wddm fork of dxil-spirv
- * SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+ * SPDX-License-Identifier: LGPL-2.1-or-later
  *
  * Strict C compilation and runtime check for SM 6.10 C API additions in dxil_spirv_c.h.
  */

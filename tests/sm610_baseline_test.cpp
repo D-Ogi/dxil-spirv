@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 the amdgpu-wddm fork of dxil-spirv
- * SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+ * SPDX-License-Identifier: LGPL-2.1-or-later
  *
  * Host regression tests for Phase 2 Milestone 2A (DXIL 1.10 / SM 6.10 baseline):
  * 1. GetGroupWaveIndex (312) -> BuiltInSubgroupId, GetGroupWaveCount (313) -> BuiltInNumSubgroups.

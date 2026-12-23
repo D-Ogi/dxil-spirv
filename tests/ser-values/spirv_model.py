@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: LGPL-2.1-or-later
 """Bounded executable checks of generated SPIR-V, with mock ray/miss/callable services.
 
 This tests compiler value/PHI/copy-back behavior, not GPU traversal or scheduling.

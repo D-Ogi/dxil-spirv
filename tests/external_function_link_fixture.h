@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 the amdgpu-wddm fork of dxil-spirv
- * SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+ * SPDX-License-Identifier: LGPL-2.1-or-later
  *
  * Authentic DXC-compiled lib_6_3 / lib_6_6 DXIL fixtures for BD-497
  * cross-library DXIL function linking host tests.

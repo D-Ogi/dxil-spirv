@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
 /* Linear Algebra DXIL fixtures for the SM 6.10 host tests.
  *
  * Hand-written DXIL assembled with IDxcAssembler, not the output of a shader compiler: no compiler on the

@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 the amdgpu-wddm fork of dxil-spirv
- * SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+ * SPDX-License-Identifier: LGPL-2.1-or-later
  *
  * Host tests for Shader Model 6.10 Linear Algebra matrix types, BD-549 legality validation,
  * and full opcode suite (322..342: Wave/ThreadGroup and Thread-scope operations).

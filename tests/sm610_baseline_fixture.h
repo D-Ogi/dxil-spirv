@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
 /* Auto-generated DXIL 1.10 / SM 6.10 fixtures assembled via IDxcAssembler
  * for Phase 2 Milestone 2A host regression tests.
  */

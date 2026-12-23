@@ -37,6 +37,7 @@
 // Helper for making SPIR-V IR.  Generally, this is documented in the header
 // SpvBuilder.h.
 //
+// Changes for Nagi (amdgpu-wddm), 2026-10-31 to 2026-12-21: Copyright (c) 2026 D-Ogi. GNU LGPL 2.1 or later, see NOTICE.
 
 #include <cassert>
 #include <cstdlib>

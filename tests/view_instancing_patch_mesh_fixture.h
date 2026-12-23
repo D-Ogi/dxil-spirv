@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
 /* Auto-generated DXIL fixtures compiled with dxc.exe for view instancing
  * patch-constant SV demotion and mesh signed RT/VP output regression tests.
  */

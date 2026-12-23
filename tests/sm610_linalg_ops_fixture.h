@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
 /* SM 6.10 Linear Algebra Commits 1-3 operation and BD-549 refusal fixtures. */
 #pragma once
 #include <stddef.h>

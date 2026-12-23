@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: LGPL-2.1-or-later
 """Compile and check SER value semantics. Uses mock shader services, not a GPU.
 
 Unknown executable SPIR-V instructions fail the model instead of being ignored.

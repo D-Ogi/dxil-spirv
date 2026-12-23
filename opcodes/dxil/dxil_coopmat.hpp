@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 the amdgpu-wddm fork of dxil-spirv
- * SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+ * SPDX-License-Identifier: LGPL-2.1-or-later
  *
  * The cooperative matrix helpers of dxil_ags.cpp that a second translator needs: the Linear Algebra
  * opcodes of shader model 6.10 (dxil_linalg.cpp) emit the same SPIR-V plumbing as the AGS WMMA

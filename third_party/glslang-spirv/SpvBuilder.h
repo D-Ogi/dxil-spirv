@@ -1,3 +1,5 @@
+/* Changes for Nagi (amdgpu-wddm), 2026-10-31 to 2026-12-21: Copyright (c) 2026 D-Ogi. GNU LGPL 2.1 or later, see NOTICE. */
+
 //
 // Copyright (C) 2014-2015 LunarG, Inc.
 // Copyright (C) 2015-2016 Google, Inc.

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
 # HitObject value regressions
 
 These tests compile small SM 6.9 shaders and interpret the generated SPIR-V with

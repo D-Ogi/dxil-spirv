@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 the amdgpu-wddm fork of dxil-spirv
- * SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+ * SPDX-License-Identifier: LGPL-2.1-or-later
  *
  * The scope of a cooperative matrix type is part of the type. This test holds the two answers that
  * Builder::makeCooperativeMatrixType() must give: one id for two requests of one scope, and two ids for two

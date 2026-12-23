@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 the amdgpu-wddm fork of dxil-spirv
- * SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+ * SPDX-License-Identifier: LGPL-2.1-or-later
  *
  * Host regression test for OS-reserved register space 0xFFFFFFFF
  * (D3D12_OS_RESERVED_REGISTER_SPACE_VALUES_END, used by D3D12 Debug Layer GBV).

@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 the amdgpu-wddm fork of dxil-spirv
- * SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+ * SPDX-License-Identifier: LGPL-2.1-or-later
  *
  * Host test for BD-432: SV_Position pixel-center decision under sample-frequency execution
  * and DXBC interpolation flag decoding.
