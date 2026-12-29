@@ -2330,6 +2330,8 @@ static bool emit_create_handle(Converter::Impl &impl, const llvm::CallInst *inst
 		auto &meta = impl.handle_to_resource_meta[loaded_id];
 		meta = impl.handle_to_resource_meta[base_sampler_id];
 		meta.non_uniform = is_non_uniform;
+		if (is_non_uniform)
+			meta.sampler_feedback_point_mode = SamplerFeedbackPointMode::None;
 
 		if (is_non_uniform)
 		{

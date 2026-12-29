@@ -3050,6 +3050,13 @@ bool Converter::Impl::emit_samplers(const llvm::MDNode *samplers, const llvm::MD
 			ref.base_resource_is_array = range_size != 1;
 			ref.resource_kind = DXIL::ResourceKind::Sampler;
 
+			auto &meta = handle_to_resource_meta[var_id];
+			meta.kind = DXIL::ResourceKind::Sampler;
+			meta.storage = spv::StorageClassUniformConstant;
+			meta.var_id = var_id;
+			meta.sampler_feedback_point_mode =
+				(range_size == 1) ? vulkan_binding.sampler_feedback_point_mode : SamplerFeedbackPointMode::None;
+
 			// Counteract any offsets.
 			if (range_size != 1 && !var_meta.is_lib_variable)
 				ref.base_offset = -bind_register;

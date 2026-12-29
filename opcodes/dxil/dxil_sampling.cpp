@@ -2630,6 +2630,12 @@ bool emit_write_sampler_feedback_instruction(DXIL::Op opcode, Converter::Impl &i
 	spv::Id image_id = impl.get_id_for_value(instruction->getOperand(2));
 	spv::Id sampler_id = impl.get_id_for_value(instruction->getOperand(3));
 	const auto &meta = impl.handle_to_resource_meta[feedback_id];
+	auto sampler_meta_itr = impl.handle_to_resource_meta.find(sampler_id);
+	const SamplerFeedbackPointMode point_mode =
+		sampler_meta_itr != impl.handle_to_resource_meta.end()
+			? sampler_meta_itr->second.sampler_feedback_point_mode
+			: SamplerFeedbackPointMode::None;
+	const bool sampler_point_xy = point_mode != SamplerFeedbackPointMode::None;
 
 	uint32_t num_coords_full = 0, num_coords = 0;
 	if (!get_image_dimensions(impl, image_id, &num_coords_full, &num_coords))
@@ -2683,17 +2689,100 @@ bool emit_write_sampler_feedback_instruction(DXIL::Op opcode, Converter::Impl &i
 	auto lods = emit_trilinear_lods(impl, access_lod_id, max_level_id);
 
 	spv::Id normalized_grad_extent = 0;
-	if (opcode == DXIL::Op::WriteSamplerFeedback || opcode == DXIL::Op::WriteSamplerFeedbackBias)
+	if (!sampler_point_xy &&
+	    (opcode == DXIL::Op::WriteSamplerFeedback || opcode == DXIL::Op::WriteSamplerFeedbackBias))
 		normalized_grad_extent = emit_gradient_extent_normalized(impl, coord_id, grad_scale_id);
 
-	// Assume that if we get coordinates above 1.0 we intend to WRAP.
-	// Only WRAP and CLAMP is supported with sampler feedback (but WRAP is kinda broken on NV hardware).
-	// After wrap, assume CLAMP semantics for purposes of filtering.
-	auto *fract_uv_op = impl.allocate(spv::OpExtInst, fvec_type);
-	fract_uv_op->add_id(impl.glsl_std450_ext);
-	fract_uv_op->add_literal(GLSLstd450Fract);
-	fract_uv_op->add_id(coord_id);
-	impl.add(fract_uv_op);
+	spv::Id fract_uv_id;
+	if (!sampler_point_xy)
+	{
+		// Assume that if we get coordinates above 1.0 we intend to WRAP.
+		// Only WRAP and CLAMP is supported with sampler feedback (but WRAP is kinda broken on NV hardware).
+		// After wrap, assume CLAMP semantics for purposes of filtering.
+		auto *fract_uv_op = impl.allocate(spv::OpExtInst, fvec_type);
+		fract_uv_op->add_id(impl.glsl_std450_ext);
+		fract_uv_op->add_literal(GLSLstd450Fract);
+		fract_uv_op->add_id(coord_id);
+		impl.add(fract_uv_op);
+		fract_uv_id = fract_uv_op->id;
+	}
+	else
+	{
+		// Upper-clamping to 1.0f - 2^-24 (exact IEEE-754 0x3f7fffff) ensures
+		// floor(uv * normalized_scale_id) <= ceil(normalized_scale_id) - 1 for both
+		// WRAP (where fract(-1e-9f) == 1.0f) and CLAMP (where coord >= 1.0f).
+		const float max_uv = 1.0f - (1.0f / 16777216.0f);
+		spv::Id max_uv_vec = impl.build_splat_constant_vector(f32_type, builder.makeFloatConstant(max_uv), 2);
+
+		if (point_mode == SamplerFeedbackPointMode::WrapWrap)
+		{
+			auto *fract_uv_op = impl.allocate(spv::OpExtInst, fvec_type);
+			fract_uv_op->add_id(impl.glsl_std450_ext);
+			fract_uv_op->add_literal(GLSLstd450Fract);
+			fract_uv_op->add_id(coord_id);
+			impl.add(fract_uv_op);
+
+			auto *clamped_fract = impl.allocate(spv::OpExtInst, fvec_type);
+			clamped_fract->add_id(impl.glsl_std450_ext);
+			clamped_fract->add_literal(GLSLstd450FMin);
+			clamped_fract->add_id(fract_uv_op->id);
+			clamped_fract->add_id(max_uv_vec);
+			impl.add(clamped_fract);
+			fract_uv_id = clamped_fract->id;
+		}
+		else if (point_mode == SamplerFeedbackPointMode::ClampClamp)
+		{
+			spv::Id zero_vec = impl.build_splat_constant_vector(f32_type, builder.makeFloatConstant(0.0f), 2);
+			auto *clamped_uv = impl.allocate(spv::OpExtInst, fvec_type);
+			clamped_uv->add_id(impl.glsl_std450_ext);
+			clamped_uv->add_literal(GLSLstd450FClamp);
+			clamped_uv->add_id(coord_id);
+			clamped_uv->add_id(zero_vec);
+			clamped_uv->add_id(max_uv_vec);
+			impl.add(clamped_uv);
+			fract_uv_id = clamped_uv->id;
+		}
+		else
+		{
+			auto *fract_uv_op = impl.allocate(spv::OpExtInst, fvec_type);
+			fract_uv_op->add_id(impl.glsl_std450_ext);
+			fract_uv_op->add_literal(GLSLstd450Fract);
+			fract_uv_op->add_id(coord_id);
+			impl.add(fract_uv_op);
+
+			auto *wrap_uv = impl.allocate(spv::OpExtInst, fvec_type);
+			wrap_uv->add_id(impl.glsl_std450_ext);
+			wrap_uv->add_literal(GLSLstd450FMin);
+			wrap_uv->add_id(fract_uv_op->id);
+			wrap_uv->add_id(max_uv_vec);
+			impl.add(wrap_uv);
+
+			spv::Id zero_vec = impl.build_splat_constant_vector(f32_type, builder.makeFloatConstant(0.0f), 2);
+			auto *clamp_uv = impl.allocate(spv::OpExtInst, fvec_type);
+			clamp_uv->add_id(impl.glsl_std450_ext);
+			clamp_uv->add_literal(GLSLstd450FClamp);
+			clamp_uv->add_id(coord_id);
+			clamp_uv->add_id(zero_vec);
+			clamp_uv->add_id(max_uv_vec);
+			impl.add(clamp_uv);
+
+			auto *shuffle = impl.allocate(spv::OpVectorShuffle, fvec_type);
+			shuffle->add_id(wrap_uv->id);
+			shuffle->add_id(clamp_uv->id);
+			if (point_mode == SamplerFeedbackPointMode::WrapClamp)
+			{
+				shuffle->add_literal(0);
+				shuffle->add_literal(3);
+			}
+			else
+			{
+				shuffle->add_literal(2);
+				shuffle->add_literal(1);
+			}
+			impl.add(shuffle);
+			fract_uv_id = shuffle->id;
+		}
+	}
 
 	for (unsigned lod_iteration = 0; lod_iteration < 2; lod_iteration++)
 	{
@@ -2704,176 +2793,211 @@ bool emit_write_sampler_feedback_instruction(DXIL::Op opcode, Converter::Impl &i
 			mip_region_size_log2, num_coords_full == 3);
 
 		auto *mul_mip_region_coord = impl.allocate(spv::OpFMul, fvec_type);
-		mul_mip_region_coord->add_id(fract_uv_op->id);
+		mul_mip_region_coord->add_id(fract_uv_id);
 		mul_mip_region_coord->add_id(scaling.normalized_scale_id);
 		impl.add(mul_mip_region_coord);
 
-		// We have to assume the worst w.r.t. filtering / aniso.
-		// Simplify this with a ton with crude, but effective approximations.
-		// Compute derivatives in mip region space.
-		// Based on these derivatives, we get a bounding box.
-		// The size of this bounding box is then clamped to a minimum and maximum size.
-		// At minimum, we have 1x aniso / bilinear. Extent is +/- 0.5 texels.
-		// At maximum, we have 16x aniso. Extent is +/- 8 texels.
-		// Need to look at derivatives so that we can compute conservative aniso extent.
+		spv::Id lo_int_id;
+		spv::Id merged_bit;
 
-		// For implicit LOD, we compute the gradient and try to recover aniso information.
-		spv::Id clamped_extent_id;
-
-		if (opcode == DXIL::Op::WriteSamplerFeedback || opcode == DXIL::Op::WriteSamplerFeedbackBias)
+		if (sampler_point_xy)
 		{
-			auto *scale_size = impl.allocate(spv::OpFMul, fvec_type);
-			scale_size->add_id(normalized_grad_extent);
-			scale_size->add_id(scaling.float_size_id);
-			impl.add(scale_size);
+			// Bound static sampler has POINT min and mag filtering and no anisotropy:
+			// a single texel is sampled per LOD, so only the containing mip region (SELF)
+			// is touched. OpImageQueryLod and trilinear iteration above still handle
+			// MIN_MAG_POINT_MIP_LINEAR accurately.
+			auto *coord_floor = impl.allocate(spv::OpExtInst, fvec_type);
+			coord_floor->add_id(impl.glsl_std450_ext);
+			coord_floor->add_literal(GLSLstd450Floor);
+			coord_floor->add_id(mul_mip_region_coord->id);
+			impl.add(coord_floor);
 
-			// For integer LODs, we will end up computing an approximate integer due to FP derivatives.
-			// It would be very bad if we got a positive error and rounded up a full POT.
-			// LODs tend to be snapped to fixed point, so use a sufficient threshold to avoid these errors.
-			// This value is chosen somewhat arbitrarily, but one subtexel worth of bias seems reasonable.
-			auto *rounding_bias = impl.allocate(spv::OpFSub, fvec_type);
-			rounding_bias->add_id(scale_size->id);
-			rounding_bias->add_id(
-				impl.build_splat_constant_vector(f32_type, builder.makeFloatConstant(1.0f / 256.0f), 2));
-			impl.add(rounding_bias);
+			auto *lo_clamped = impl.allocate(spv::OpExtInst, fvec_type);
+			lo_clamped->add_id(impl.glsl_std450_ext);
+			lo_clamped->add_literal(GLSLstd450FMax);
+			lo_clamped->add_id(coord_floor->id);
+			lo_clamped->add_id(
+				impl.build_splat_constant_vector(f32_type, builder.makeFloatConstant(0.0f), num_coords));
+			impl.add(lo_clamped);
 
-			// With aniso factors, implementations are allowed to round up the aniso factor
-			// to nearest supported value.
-			// From exhaustive testing, NV and Intel have somewhat different behavior, but in general,
-			// all POT factors behave accurately with this implementation.
-			// Oddly enough, the extent is enlongated as well when rounding up, which is also not spec compliant ...
-			// What we want to do is round up to next POT and round up extent similarly,
-			// and the cutest way to do this is with frexp. The exponent represents next POT in magnitude.
-			// We can then clamp that frexp to [unormalized_exponent_id, unnormalized_exponent_id + 4].
-			// We're robust against NaN since the exponent is undefined, but we'll clamp that below in integer space.
-			auto *frexp = impl.allocate(spv::OpExtInst, builder.makeStructResultType(fvec_type, ivec_type));
-			frexp->add_id(impl.glsl_std450_ext);
-			frexp->add_literal(GLSLstd450FrexpStruct);
-			frexp->add_id(rounding_bias->id);
-			impl.add(frexp);
+			auto *lo_int = impl.allocate(spv::OpConvertFToS, ivec_type);
+			lo_int->add_id(lo_clamped->id);
+			impl.add(lo_int);
 
-			auto *extract = impl.allocate(spv::OpCompositeExtract, ivec_type);
-			extract->add_id(frexp->id);
-			extract->add_literal(1);
-			impl.add(extract);
-
-			auto *sclamp = impl.allocate(spv::OpExtInst, ivec_type);
-			sclamp->add_id(impl.glsl_std450_ext);
-			sclamp->add_literal(GLSLstd450SClamp);
-			sclamp->add_id(extract->id);
-			sclamp->add_id(impl.build_splat_constant_vector(i32_type, builder.makeIntConstant(0), num_coords));
-			sclamp->add_id(impl.build_splat_constant_vector(i32_type, builder.makeIntConstant(4), num_coords));
-			impl.add(sclamp);
-
-			auto *shift_exp = impl.allocate(spv::OpIAdd, ivec_type);
-			shift_exp->add_id(sclamp->id);
-			shift_exp->add_id(scaling.unnormalized_exponent_id);
-			impl.add(shift_exp);
-
-			// For aniso, the conservative filter extent is half the major length.
-			// Halve the bounding box extents as a rough approximation.
-			// For bilinear, the footprint can be found in [-0.5, 0.5] texels.
-			// Fuse the multiply and exp2() here in ldexp.
-			auto *fextent = impl.allocate(spv::OpExtInst, fvec_type);
-			fextent->add_id(impl.glsl_std450_ext);
-			fextent->add_literal(GLSLstd450Ldexp);
-			fextent->add_id(impl.build_splat_constant_vector(f32_type, builder.makeFloatConstant(0.5f), num_coords));
-			fextent->add_id(shift_exp->id);
-			impl.add(fextent);
-
-			// We only support signalling access for nearest neighbor.
-			// For 16x aniso with 4x4 region, this can go wrong, but we don't really care.
-			// Worst case, we can clamp to 16x16 region internally and upsample the region map on resolve.
-			// Maximum +/- 0.5 regions is allowed here, this ensures that we access maximum 2x2 blocks.
-			auto *clamped_extent = impl.allocate(spv::OpExtInst, fvec_type);
-			clamped_extent->add_id(impl.glsl_std450_ext);
-			clamped_extent->add_literal(GLSLstd450FMin);
-			clamped_extent->add_id(fextent->id);
-			clamped_extent->add_id(
-				impl.build_splat_constant_vector(f32_type, builder.makeFloatConstant(0.5f), num_coords));
-			impl.add(clamped_extent);
-
-			clamped_extent_id = clamped_extent->id;
+			lo_int_id = lo_int->id;
+			merged_bit = builder.makeIntConstant(1);
 		}
 		else
 		{
-			// Level is incompatible with aniso, so always assume simple bilinear. Use fixed +/- 0.5 pixel footprint.
-			// For explicit gradient, we also assume no aniso,
-			// since computing aniso-factors can cause far too fine mips to be requested if this was not intended by app.
-			// We have no good way to detect this, and trying to compute aniso factors
-			// accurately to hardware is a losing game since every implementation applies heavy approximations.
-			auto *min_extent = impl.allocate(spv::OpExtInst, fvec_type);
-			min_extent->add_id(impl.glsl_std450_ext);
-			min_extent->add_literal(GLSLstd450Ldexp);
-			min_extent->add_id(impl.build_splat_constant_vector(f32_type, builder.makeFloatConstant(0.5f), num_coords));
-			min_extent->add_id(scaling.unnormalized_exponent_id);
-			impl.add(min_extent);
+			// We have to assume the worst w.r.t. filtering / aniso.
+			// Simplify this with a ton with crude, but effective approximations.
+			// Compute derivatives in mip region space.
+			// Based on these derivatives, we get a bounding box.
+			// The size of this bounding box is then clamped to a minimum and maximum size.
+			// At minimum, we have 1x aniso / bilinear. Extent is +/- 0.5 texels.
+			// At maximum, we have 16x aniso. Extent is +/- 8 texels.
+			// Need to look at derivatives so that we can compute conservative aniso extent.
 
-			clamped_extent_id = min_extent->id;
-		}
+			// For implicit LOD, we compute the gradient and try to recover aniso information.
+			spv::Id clamped_extent_id;
 
-		auto *lo_foot_print = impl.allocate(spv::OpFSub, fvec_type);
-		lo_foot_print->add_id(mul_mip_region_coord->id);
-		lo_foot_print->add_id(clamped_extent_id);
-		impl.add(lo_foot_print);
+			if (opcode == DXIL::Op::WriteSamplerFeedback || opcode == DXIL::Op::WriteSamplerFeedbackBias)
+			{
+				auto *scale_size = impl.allocate(spv::OpFMul, fvec_type);
+				scale_size->add_id(normalized_grad_extent);
+				scale_size->add_id(scaling.float_size_id);
+				impl.add(scale_size);
 
-		auto *lo_clamped = impl.allocate(spv::OpExtInst, fvec_type);
-		lo_clamped->add_id(impl.glsl_std450_ext);
-		lo_clamped->add_literal(GLSLstd450FMax);
-		lo_clamped->add_id(lo_foot_print->id);
-		lo_clamped->add_id(impl.build_splat_constant_vector(f32_type, builder.makeFloatConstant(0.0f), num_coords));
-		impl.add(lo_clamped);
+				// For integer LODs, we will end up computing an approximate integer due to FP derivatives.
+				// It would be very bad if we got a positive error and rounded up a full POT.
+				// LODs tend to be snapped to fixed point, so use a sufficient threshold to avoid these errors.
+				// This value is chosen somewhat arbitrarily, but one subtexel worth of bias seems reasonable.
+				auto *rounding_bias = impl.allocate(spv::OpFSub, fvec_type);
+				rounding_bias->add_id(scale_size->id);
+				rounding_bias->add_id(
+					impl.build_splat_constant_vector(f32_type, builder.makeFloatConstant(1.0f / 256.0f), 2));
+				impl.add(rounding_bias);
 
-		auto *hi_foot_print = impl.allocate(spv::OpFAdd, fvec_type);
-		hi_foot_print->add_id(mul_mip_region_coord->id);
-		hi_foot_print->add_id(clamped_extent_id);
-		impl.add(hi_foot_print);
+				// With aniso factors, implementations are allowed to round up the aniso factor
+				// to nearest supported value.
+				// From exhaustive testing, NV and Intel have somewhat different behavior, but in general,
+				// all POT factors behave accurately with this implementation.
+				// Oddly enough, the extent is enlongated as well when rounding up, which is also not spec compliant ...
+				// What we want to do is round up to next POT and round up extent similarly,
+				// and the cutest way to do this is with frexp. The exponent represents next POT in magnitude.
+				// We can then clamp that frexp to [unormalized_exponent_id, unnormalized_exponent_id + 4].
+				// We're robust against NaN since the exponent is undefined, but we'll clamp that below in integer space.
+				auto *frexp = impl.allocate(spv::OpExtInst, builder.makeStructResultType(fvec_type, ivec_type));
+				frexp->add_id(impl.glsl_std450_ext);
+				frexp->add_literal(GLSLstd450FrexpStruct);
+				frexp->add_id(rounding_bias->id);
+				impl.add(frexp);
 
-		auto *lo_int = impl.allocate(spv::OpConvertFToS, ivec_type);
-		lo_int->add_id(lo_clamped->id);
-		impl.add(lo_int);
+				auto *extract = impl.allocate(spv::OpCompositeExtract, ivec_type);
+				extract->add_id(frexp->id);
+				extract->add_literal(1);
+				impl.add(extract);
 
-		auto *hi_int = impl.allocate(spv::OpConvertFToS, ivec_type);
-		hi_int->add_id(hi_foot_print->id);
-		impl.add(hi_int);
+				auto *sclamp = impl.allocate(spv::OpExtInst, ivec_type);
+				sclamp->add_id(impl.glsl_std450_ext);
+				sclamp->add_literal(GLSLstd450SClamp);
+				sclamp->add_id(extract->id);
+				sclamp->add_id(impl.build_splat_constant_vector(i32_type, builder.makeIntConstant(0), num_coords));
+				sclamp->add_id(impl.build_splat_constant_vector(i32_type, builder.makeIntConstant(4), num_coords));
+				impl.add(sclamp);
 
-		auto *not_equal = impl.allocate(spv::OpINotEqual, bvec_type);
-		not_equal->add_id(lo_int->id);
-		not_equal->add_id(hi_int->id);
-		impl.add(not_equal);
+				auto *shift_exp = impl.allocate(spv::OpIAdd, ivec_type);
+				shift_exp->add_id(sclamp->id);
+				shift_exp->add_id(scaling.unnormalized_exponent_id);
+				impl.add(shift_exp);
 
-		auto *visit_horiz = impl.allocate(spv::OpCompositeExtract, bool_type);
-		visit_horiz->add_id(not_equal->id);
-		visit_horiz->add_literal(0);
-		impl.add(visit_horiz);
+				// For aniso, the conservative filter extent is half the major length.
+				// Halve the bounding box extents as a rough approximation.
+				// For bilinear, the footprint can be found in [-0.5, 0.5] texels.
+				// Fuse the multiply and exp2() here in ldexp.
+				auto *fextent = impl.allocate(spv::OpExtInst, fvec_type);
+				fextent->add_id(impl.glsl_std450_ext);
+				fextent->add_literal(GLSLstd450Ldexp);
+				fextent->add_id(impl.build_splat_constant_vector(f32_type, builder.makeFloatConstant(0.5f), num_coords));
+				fextent->add_id(shift_exp->id);
+				impl.add(fextent);
 
-		auto *visit_vert = impl.allocate(spv::OpCompositeExtract, bool_type);
-		visit_vert->add_id(not_equal->id);
-		visit_vert->add_literal(1);
-		impl.add(visit_vert);
+				// We only support signalling access for nearest neighbor.
+				// For 16x aniso with 4x4 region, this can go wrong, but we don't really care.
+				// Worst case, we can clamp to 16x16 region internally and upsample the region map on resolve.
+				// Maximum +/- 0.5 regions is allowed here, this ensures that we access maximum 2x2 blocks.
+				auto *clamped_extent = impl.allocate(spv::OpExtInst, fvec_type);
+				clamped_extent->add_id(impl.glsl_std450_ext);
+				clamped_extent->add_literal(GLSLstd450FMin);
+				clamped_extent->add_id(fextent->id);
+				clamped_extent->add_id(
+					impl.build_splat_constant_vector(f32_type, builder.makeFloatConstant(0.5f), num_coords));
+				impl.add(clamped_extent);
 
-		auto *visit_diag = impl.allocate(spv::OpLogicalAnd, bool_type);
-		visit_diag->add_id(visit_horiz->id);
-		visit_diag->add_id(visit_vert->id);
-		impl.add(visit_diag);
+				clamped_extent_id = clamped_extent->id;
+			}
+			else
+			{
+				// Level is incompatible with aniso, so always assume simple bilinear. Use fixed +/- 0.5 pixel footprint.
+				// For explicit gradient, we also assume no aniso,
+				// since computing aniso-factors can cause far too fine mips to be requested if this was not intended by app.
+				// We have no good way to detect this, and trying to compute aniso factors
+				// accurately to hardware is a losing game since every implementation applies heavy approximations.
+				auto *min_extent = impl.allocate(spv::OpExtInst, fvec_type);
+				min_extent->add_id(impl.glsl_std450_ext);
+				min_extent->add_literal(GLSLstd450Ldexp);
+				min_extent->add_id(impl.build_splat_constant_vector(f32_type, builder.makeFloatConstant(0.5f), num_coords));
+				min_extent->add_id(scaling.unnormalized_exponent_id);
+				impl.add(min_extent);
 
-		const spv::Id bit_ids[3] = {visit_horiz->id, visit_vert->id, visit_diag->id};
-		spv::Id merged_bit = builder.makeIntConstant(1);
+				clamped_extent_id = min_extent->id;
+			}
 
-		for (unsigned i = 0; i < 3; i++)
-		{
-			auto *select_op = impl.allocate(spv::OpSelect, i32_type);
-			select_op->add_id(bit_ids[i]);
-			select_op->add_id(builder.makeIntConstant(2 << i));
-			select_op->add_id(builder.makeIntConstant(0));
-			impl.add(select_op);
+			auto *lo_foot_print = impl.allocate(spv::OpFSub, fvec_type);
+			lo_foot_print->add_id(mul_mip_region_coord->id);
+			lo_foot_print->add_id(clamped_extent_id);
+			impl.add(lo_foot_print);
 
-			auto *or_op = impl.allocate(spv::OpBitwiseOr, i32_type);
-			or_op->add_id(merged_bit);
-			or_op->add_id(select_op->id);
-			impl.add(or_op);
+			auto *lo_clamped = impl.allocate(spv::OpExtInst, fvec_type);
+			lo_clamped->add_id(impl.glsl_std450_ext);
+			lo_clamped->add_literal(GLSLstd450FMax);
+			lo_clamped->add_id(lo_foot_print->id);
+			lo_clamped->add_id(impl.build_splat_constant_vector(f32_type, builder.makeFloatConstant(0.0f), num_coords));
+			impl.add(lo_clamped);
 
-			merged_bit = or_op->id;
+			auto *hi_foot_print = impl.allocate(spv::OpFAdd, fvec_type);
+			hi_foot_print->add_id(mul_mip_region_coord->id);
+			hi_foot_print->add_id(clamped_extent_id);
+			impl.add(hi_foot_print);
+
+			auto *lo_int = impl.allocate(spv::OpConvertFToS, ivec_type);
+			lo_int->add_id(lo_clamped->id);
+			impl.add(lo_int);
+
+			auto *hi_int = impl.allocate(spv::OpConvertFToS, ivec_type);
+			hi_int->add_id(hi_foot_print->id);
+			impl.add(hi_int);
+
+			auto *not_equal = impl.allocate(spv::OpINotEqual, bvec_type);
+			not_equal->add_id(lo_int->id);
+			not_equal->add_id(hi_int->id);
+			impl.add(not_equal);
+
+			auto *visit_horiz = impl.allocate(spv::OpCompositeExtract, bool_type);
+			visit_horiz->add_id(not_equal->id);
+			visit_horiz->add_literal(0);
+			impl.add(visit_horiz);
+
+			auto *visit_vert = impl.allocate(spv::OpCompositeExtract, bool_type);
+			visit_vert->add_id(not_equal->id);
+			visit_vert->add_literal(1);
+			impl.add(visit_vert);
+
+			auto *visit_diag = impl.allocate(spv::OpLogicalAnd, bool_type);
+			visit_diag->add_id(visit_horiz->id);
+			visit_diag->add_id(visit_vert->id);
+			impl.add(visit_diag);
+
+			const spv::Id bit_ids[3] = {visit_horiz->id, visit_vert->id, visit_diag->id};
+			merged_bit = builder.makeIntConstant(1);
+
+			for (unsigned i = 0; i < 3; i++)
+			{
+				auto *select_op = impl.allocate(spv::OpSelect, i32_type);
+				select_op->add_id(bit_ids[i]);
+				select_op->add_id(builder.makeIntConstant(2 << i));
+				select_op->add_id(builder.makeIntConstant(0));
+				impl.add(select_op);
+
+				auto *or_op = impl.allocate(spv::OpBitwiseOr, i32_type);
+				or_op->add_id(merged_bit);
+				or_op->add_id(select_op->id);
+				impl.add(or_op);
+
+				merged_bit = or_op->id;
+			}
+
+			lo_int_id = lo_int->id;
 		}
 
 		spv::Id u64_type = builder.makeUintType(64);
@@ -2899,14 +3023,14 @@ bool emit_write_sampler_feedback_instruction(DXIL::Op opcode, Converter::Impl &i
 		if (int_layer_id)
 		{
 			auto *comp = impl.allocate(spv::OpCompositeConstruct, builder.makeVectorType(i32_type, num_coords_full));
-			comp->add_id(lo_int->id);
+			comp->add_id(lo_int_id);
 			comp->add_id(int_layer_id);
 			impl.add(comp);
 			comp_id = comp->id;
 		}
 		else
 		{
-			comp_id = lo_int->id;
+			comp_id = lo_int_id;
 		}
 
 		spv::Id participate_id;

@@ -655,6 +655,7 @@ struct Converter::Impl
 		bool non_uniform;
 		bool rov;
 		bool force_scalar_alignment;
+		SamplerFeedbackPointMode sampler_feedback_point_mode;
 		ReferenceVkMemoryModel vkmm;
 
 		spv::StorageClass storage;

@@ -82,16 +82,28 @@ struct Remapper : ResourceRemappingInterface
 {
 	static void copy_buffer_binding(VulkanBinding &vk_binding, const dxil_spv_vulkan_binding &c_vk_binding)
 	{
+		static_assert(sizeof(dxil_spv_vulkan_binding) == 24,
+		              "dxil_spv_vulkan_binding C ABI size must remain 24 bytes under SOVERSION 2");
+
 		vk_binding.descriptor_set = c_vk_binding.set;
 		vk_binding.binding = c_vk_binding.binding;
 		vk_binding.root_constant_index = c_vk_binding.root_constant_index;
 		vk_binding.bindless.use_heap = bool(c_vk_binding.bindless.use_heap);
 		vk_binding.bindless.heap_root_offset = c_vk_binding.bindless.heap_root_offset;
+		vk_binding.sampler_feedback_point_mode = SamplerFeedbackPointMode::None;
 
 		if (c_vk_binding.descriptor_type == DXIL_SPV_VULKAN_DESCRIPTOR_TYPE_SSBO_SCALAR_ALIGNED)
 		{
 			vk_binding.descriptor_type = VulkanDescriptorType::SSBO;
 			vk_binding.force_scalar_alignment = true;
+		}
+		else if (c_vk_binding.descriptor_type >= DXIL_SPV_VULKAN_DESCRIPTOR_TYPE_SAMPLER_POINT_WRAP_WRAP &&
+		         c_vk_binding.descriptor_type <= DXIL_SPV_VULKAN_DESCRIPTOR_TYPE_SAMPLER_POINT_CLAMP_CLAMP)
+		{
+			vk_binding.descriptor_type = VulkanDescriptorType::Identity;
+			vk_binding.force_scalar_alignment = false;
+			vk_binding.sampler_feedback_point_mode = static_cast<SamplerFeedbackPointMode>(
+				(c_vk_binding.descriptor_type - DXIL_SPV_VULKAN_DESCRIPTOR_TYPE_SAMPLER_POINT_WRAP_WRAP) + 1);
 		}
 		else
 		{
@@ -161,6 +173,7 @@ struct Remapper : ResourceRemappingInterface
 			vk_binding.descriptor_set = binding.register_space;
 			vk_binding.binding = binding.register_index;
 			vk_binding.descriptor_type = VulkanDescriptorType::Identity;
+			vk_binding.sampler_feedback_point_mode = SamplerFeedbackPointMode::None;
 			return true;
 		}
 	}

@@ -113,6 +113,15 @@ enum class VulkanDescriptorType : unsigned
 	InputAttachment = 5
 };
 
+enum class SamplerFeedbackPointMode : uint8_t
+{
+	None = 0,
+	WrapWrap = 1,
+	WrapClamp = 2,
+	ClampWrap = 3,
+	ClampClamp = 4
+};
+
 struct VulkanBinding
 {
 	unsigned descriptor_set;
@@ -138,6 +147,7 @@ struct VulkanBinding
 
 	VulkanDescriptorType descriptor_type;
 	bool force_scalar_alignment;
+	SamplerFeedbackPointMode sampler_feedback_point_mode;
 };
 
 struct D3DUAVBinding

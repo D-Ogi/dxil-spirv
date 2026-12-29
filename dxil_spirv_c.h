@@ -35,7 +35,7 @@ extern "C" {
 #endif
 
 #define DXIL_SPV_API_VERSION_MAJOR 2
-#define DXIL_SPV_API_VERSION_MINOR 80
+#define DXIL_SPV_API_VERSION_MINOR 81
 #define DXIL_SPV_API_VERSION_PATCH 0
 
 #define DXIL_SPV_DESCRIPTOR_QA_INTERFACE_VERSION 2
@@ -206,6 +206,14 @@ typedef enum dxil_spv_vulkan_descriptor_type
 	 * Need to flag scalar alignment for NV_raw_access_chains, or no vectorization
 	 * if we unnaturally lower the alignment and keep using SSBO. */
 	DXIL_SPV_VULKAN_DESCRIPTOR_TYPE_SSBO_SCALAR_ALIGNED = 6,
+	/* Static sampler hints: the bound static sampler uses POINT min and mag
+	 * filters, is not anisotropic, and uses WRAP or CLAMP per U/V axis, so
+	 * WriteSamplerFeedback* may mark only the containing mip region (SELF)
+	 * with per-axis WRAP/CLAMP coordinate handling. */
+	DXIL_SPV_VULKAN_DESCRIPTOR_TYPE_SAMPLER_POINT_WRAP_WRAP = 7,
+	DXIL_SPV_VULKAN_DESCRIPTOR_TYPE_SAMPLER_POINT_WRAP_CLAMP = 8,
+	DXIL_SPV_VULKAN_DESCRIPTOR_TYPE_SAMPLER_POINT_CLAMP_WRAP = 9,
+	DXIL_SPV_VULKAN_DESCRIPTOR_TYPE_SAMPLER_POINT_CLAMP_CLAMP = 10,
 	DXIL_SPV_VULKAN_DESCRIPTOR_TYPE_INT_MAX = 0x7fffffff
 } dxil_spv_vulkan_descriptor_type;
 
