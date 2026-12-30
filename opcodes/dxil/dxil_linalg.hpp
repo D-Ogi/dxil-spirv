@@ -8,6 +8,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <utility>
 #include "opcodes/opcodes.hpp"
 
 namespace dxil_spv
@@ -117,6 +118,38 @@ struct LinAlgThreadMatrixView
 	LinAlgMatrixType mat = {};
 };
 
+struct CFGNode;
+
+using LinAlgPtrUseMap = UnorderedMap<const llvm::Value *, Vector<const llvm::Instruction *>>;
+
+struct LinAlgAllocaStoreCacheEntry
+{
+	bool valid = false;
+	Vector<const llvm::Value *> stored_values;
+};
+
+struct LinAlgFunctionViewCache
+{
+	const Vector<llvm::BasicBlock *> *function_bbs = nullptr;
+	LinAlgPtrUseMap ptr_use_map;
+	bool ptr_use_map_built = false;
+	UnorderedMap<const llvm::AllocaInst *, LinAlgAllocaStoreCacheEntry> alloca_stores;
+	UnorderedMap<spv::Id, const CFGNode *> spv_id_def_node;
+	UnorderedMap<const CFGNode *, std::pair<size_t, size_t>> spv_node_scanned;
+	UnorderedMap<const CFGNode *, UnorderedMap<const CFGNode *, bool>> dom_cache;
+
+	void reset(const Vector<llvm::BasicBlock *> *bbs = nullptr)
+	{
+		function_bbs = bbs;
+		ptr_use_map.clear();
+		ptr_use_map_built = false;
+		alloca_stores.clear();
+		spv_id_def_node.clear();
+		spv_node_scanned.clear();
+		dom_cache.clear();
+	}
+};
+
 struct LinAlgState
 {
 	UnorderedMap<const llvm::Module *, LinAlgModuleTypes> module_types;
@@ -125,6 +158,7 @@ struct LinAlgState
 	UnorderedMap<spv::Id, spv::Id> bda_array_types;
 	UnorderedMap<const llvm::Value *, LinAlgThreadMatrixView> thread_matrix_views;
 	Vector<LinAlgLdsScratch> lds_scratches;
+	LinAlgFunctionViewCache function_view_cache;
 };
 
 /* Returns true if type is an LLVM struct named dx.types.LinAlgMatrix*. */

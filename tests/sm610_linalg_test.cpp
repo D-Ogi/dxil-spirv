@@ -20,12 +20,28 @@
 #include "GLSL.std.450.h"
 #include "spirv.hpp"
 
+#include "cast.hpp"
+#include "cfg_structurizer.hpp"
+#include "context.hpp"
+#include "dxil_converter.hpp"
+#include "dxil_parser.hpp"
+#include "function.hpp"
+#include "instruction.hpp"
+#include "llvm_bitcode_parser.hpp"
+#include "module.hpp"
+#include "node_pool.hpp"
+#include "spirv_module.hpp"
+#include "type.hpp"
+#include "value.hpp"
+
+#include <chrono>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #ifdef _WIN32
 #include <process.h>
@@ -83,6 +99,15 @@ static void capture_log_cb(void *userdata, dxil_spv_log_level level, const char 
 static dxil_spv_bool remap_srv_ssbo_cb(void *, const dxil_spv_d3d_binding *d3d, dxil_spv_srv_vulkan_binding *vk)
 {
 	memset(vk, 0, sizeof(*vk));
+	if (d3d->register_space == UINT32_MAX && d3d->register_index == UINT32_MAX)
+	{
+		vk->buffer_binding.set = 1;
+		vk->buffer_binding.binding = 0;
+		vk->buffer_binding.bindless.use_heap = DXIL_SPV_TRUE;
+		vk->buffer_binding.bindless.heap_root_offset = 0;
+		vk->buffer_binding.descriptor_type = DXIL_SPV_VULKAN_DESCRIPTOR_TYPE_SSBO;
+		return DXIL_SPV_TRUE;
+	}
 	vk->buffer_binding.set = d3d->register_space;
 	vk->buffer_binding.binding = d3d->register_index;
 	vk->buffer_binding.descriptor_type = DXIL_SPV_VULKAN_DESCRIPTOR_TYPE_SSBO;
@@ -1649,6 +1674,718 @@ static void test_conf_c4_tgsm_element_scaling()
 	      validate_spirv("conf_c4_tgsm_f16", f16_tgsm.spirv));
 }
 
+static void test_conf_c5_thread_matrix_views()
+{
+	CompileOptions opts;
+	opts.mixed_dot_fp16_fp16 = true;
+	opts.mixed_dot_fp16_fp32 = true;
+
+	auto sel = compile_fixture_ex(linalg_conf_matvec_select_dxil, sizeof(linalg_conf_matvec_select_dxil), opts);
+	check("conf-c5 [MatVec MatrixSelect SSBO]: succeeds, emits OpSelect + OpFDot2MixAcc16VALVE, passes spirv-val",
+	      sel.res == DXIL_SPV_SUCCESS &&
+	      count_opcode(sel.spirv, spv::OpSelect) >= 1 &&
+	      count_opcode(sel.spirv, spv::OpFDot2MixAcc16VALVE) >= 4 &&
+	      validate_spirv("conf_c5_select_ssbo", sel.spirv));
+
+	auto phi = compile_fixture_ex(linalg_conf_matvec_phi_dxil, sizeof(linalg_conf_matvec_phi_dxil), opts);
+	check("conf-c5 [MatVec MatrixPhi SSBO]: succeeds, emits OpPhi + OpFDot2MixAcc16VALVE, passes spirv-val",
+	      phi.res == DXIL_SPV_SUCCESS &&
+	      count_opcode(phi.spirv, spv::OpPhi) >= 1 &&
+	      count_opcode(phi.spirv, spv::OpFDot2MixAcc16VALVE) >= 4 &&
+	      validate_spirv("conf_c5_phi_ssbo", phi.spirv));
+
+	auto arr = compile_fixture_ex(linalg_conf_matvec_array_dxil, sizeof(linalg_conf_matvec_array_dxil), opts);
+	check("conf-c5 [MatVec MatrixArray Alloca SSBO]: succeeds, emits OpFDot2MixAcc16VALVE, passes spirv-val",
+	      arr.res == DXIL_SPV_SUCCESS &&
+	      count_opcode(arr.spirv, spv::OpFDot2MixAcc16VALVE) >= 4 &&
+	      validate_spirv("conf_c5_array_ssbo", arr.spirv));
+
+	CompileOptions bda_opts = opts;
+	bda_opts.use_bda = true;
+	auto sel_bda = compile_fixture_ex(linalg_conf_matvec_select_dxil, sizeof(linalg_conf_matvec_select_dxil), bda_opts);
+	auto phi_bda = compile_fixture_ex(linalg_conf_matvec_phi_dxil, sizeof(linalg_conf_matvec_phi_dxil), bda_opts);
+	auto arr_bda = compile_fixture_ex(linalg_conf_matvec_array_dxil, sizeof(linalg_conf_matvec_array_dxil), bda_opts);
+	check("conf-c5 [MatVec Select/Phi/Array BDA]: all 3 succeed and pass spirv-val",
+	      sel_bda.res == DXIL_SPV_SUCCESS && validate_spirv("conf_c5_select_bda", sel_bda.spirv) &&
+	      phi_bda.res == DXIL_SPV_SUCCESS && validate_spirv("conf_c5_phi_bda", phi_bda.spirv) &&
+	      arr_bda.res == DXIL_SPV_SUCCESS && validate_spirv("conf_c5_array_bda", arr_bda.spirv));
+
+	auto diff_srv = compile_fixture_ex(linalg_conf_matvec_select_diff_srv_dxil,
+	                                   sizeof(linalg_conf_matvec_select_diff_srv_dxil), opts);
+	auto diff_srv_bda = compile_fixture_ex(linalg_conf_matvec_select_diff_srv_dxil,
+	                                       sizeof(linalg_conf_matvec_select_diff_srv_dxil), bda_opts);
+	check("conf-c5 [MatVec Select across different SRVs SSBO+BDA]: both fail closed cleanly",
+	      diff_srv.res != DXIL_SPV_SUCCESS &&
+	      says(diff_srv.errors, "LinAlgMatrixLoadFromDescriptor") &&
+	      diff_srv_bda.res != DXIL_SPV_SUCCESS &&
+	      says(diff_srv_bda.errors, "LinAlgMatrixLoadFromDescriptor"));
+
+	/* [H1] SSBO descriptor array (bufs[0] vs bufs[1]) and ResourceDescriptorHeap[0] vs [1]
+	 * share the same base OpVariable var_id but have distinct OpAccessChain SPIR-V IDs.
+	 * Both MUST fail closed rather than silently reading leaves[0]'s buffer. */
+	auto ssbo_arr = compile_fixture_ex(linalg_conf_matvec_select_ssbo_array_dxil,
+	                                   sizeof(linalg_conf_matvec_select_ssbo_array_dxil), opts);
+	check("conf-c5 [H1 MatVec Select SSBO descriptor array bufs[0] vs bufs[1]]: fails closed cleanly",
+	      ssbo_arr.res != DXIL_SPV_SUCCESS &&
+	      says(ssbo_arr.errors, "LinAlgMatrixLoadFromDescriptor"));
+
+	auto heap_arr = compile_fixture_ex(linalg_conf_matvec_select_heap_dxil,
+	                                   sizeof(linalg_conf_matvec_select_heap_dxil), opts);
+	check("conf-c5 [H1 MatVec Select ResourceDescriptorHeap[0] vs [1]]: fails closed cleanly",
+	      heap_arr.res != DXIL_SPV_SUCCESS &&
+	      says(heap_arr.errors, "LinAlgMatrixLoadFromDescriptor"));
+
+	/* [H2] Non-dominating per-branch handles:
+	 * (a) BDA annotateHandle inside %then vs %else merged by PHI in %merge.
+	 * (b) 1-leaf Alloca storing arrayed SSBO bufs[idx] inside %then, loaded in %merge.
+	 * Both MUST fail closed rather than emitting non-dominating SPIR-V. */
+	auto phi_branch_bda = compile_fixture_ex(linalg_conf_matvec_phi_branch_handle_dxil,
+	                                         sizeof(linalg_conf_matvec_phi_branch_handle_dxil), bda_opts);
+	check("conf-c5 [H2a MatVec PHI per-branch BDA handles]: fails closed (no non-dominating SPIR-V)",
+	      phi_branch_bda.res != DXIL_SPV_SUCCESS &&
+	      says(phi_branch_bda.errors, "LinAlgMatrixLoadFromDescriptor"));
+
+	auto alloca_branch_ssbo = compile_fixture_ex(linalg_conf_matvec_alloca_branch_handle_dxil,
+	                                             sizeof(linalg_conf_matvec_alloca_branch_handle_dxil), opts);
+	check("conf-c5 [H2b MatVec 1-leaf Alloca non-dominating arrayed SSBO handle]: fails closed",
+	      alloca_branch_ssbo.res != DXIL_SPV_SUCCESS &&
+	      says(alloca_branch_ssbo.errors, "LinAlgMatrixLoadFromDescriptor"));
+
+	/* [M1] Positive control: real DXC Alloca array with llvm.lifetime.start/end succeeds. */
+	auto life_ssbo = compile_fixture_ex(linalg_conf_matvec_array_lifetime_dxil,
+	                                    sizeof(linalg_conf_matvec_array_lifetime_dxil), opts);
+	auto life_bda = compile_fixture_ex(linalg_conf_matvec_array_lifetime_dxil,
+	                                   sizeof(linalg_conf_matvec_array_lifetime_dxil), bda_opts);
+	check("conf-c5 [M1 positive control Alloca + llvm.lifetime.start/end SSBO+BDA]: succeeds and passes spirv-val",
+	      life_ssbo.res == DXIL_SPV_SUCCESS && validate_spirv("conf_c5_life_ssbo", life_ssbo.spirv) &&
+	      life_bda.res == DXIL_SPV_SUCCESS && validate_spirv("conf_c5_life_bda", life_bda.spirv));
+
+	/* [M1] Adversarial Alloca escape/alias negative controls (SelectInst ptr alias,
+	 * PHINode ptr alias, CallInst llvm.memcpy escape, StoreInst ptr-as-value escape). */
+	{
+		class SsboTestRemapper : public dxil_spv::ResourceRemappingInterface
+		{
+		public:
+			bool remap_srv(const dxil_spv::D3DBinding &d3d, dxil_spv::VulkanSRVBinding &vk) override
+			{
+				vk = {};
+				vk.buffer_binding.descriptor_set = d3d.register_space;
+				vk.buffer_binding.binding = d3d.register_index;
+				vk.buffer_binding.descriptor_type = dxil_spv::VulkanDescriptorType::SSBO;
+				return true;
+			}
+			bool remap_sampler(const dxil_spv::D3DBinding &, dxil_spv::VulkanBinding &vk) override
+			{
+				vk = {};
+				return true;
+			}
+			bool remap_uav(const dxil_spv::D3DUAVBinding &d3d, dxil_spv::VulkanUAVBinding &vk) override
+			{
+				vk = {};
+				vk.buffer_binding.descriptor_set = d3d.binding.register_space;
+				vk.buffer_binding.binding = d3d.binding.register_index + 10;
+				vk.buffer_binding.descriptor_type = dxil_spv::VulkanDescriptorType::SSBO;
+				return true;
+			}
+			bool remap_cbv(const dxil_spv::D3DBinding &d3d, dxil_spv::VulkanCBVBinding &vk) override
+			{
+				vk = {};
+				vk.buffer.descriptor_set = d3d.register_space;
+				vk.buffer.binding = d3d.register_index + 20;
+				vk.buffer.descriptor_type = dxil_spv::VulkanDescriptorType::UBO;
+				return true;
+			}
+			bool remap_vertex_input(const dxil_spv::D3DStageIO &, dxil_spv::VulkanStageIO &vk) override
+			{
+				vk = {};
+				return true;
+			}
+			bool remap_stream_output(const dxil_spv::D3DStreamOutput &, dxil_spv::VulkanStreamOutput &vk) override
+			{
+				vk = {};
+				return true;
+			}
+			bool remap_stage_input(const dxil_spv::D3DStageIO &, dxil_spv::VulkanStageIO &vk) override
+			{
+				vk = {};
+				return true;
+			}
+			bool remap_stage_output(const dxil_spv::D3DStageIO &, dxil_spv::VulkanStageIO &vk) override
+			{
+				vk = {};
+				return true;
+			}
+			unsigned get_root_constant_word_count() override { return 0; }
+			unsigned get_root_descriptor_count() override { return 0; }
+			bool has_nontrivial_stage_input_remapping() override { return false; }
+		};
+
+		enum class AllocaEscapeKind
+		{
+			NoneControl,
+			HelperCallEscape,
+			MemcpyCallEscape,
+			SelectPtrAlias,
+			PhiPtrAlias
+		};
+
+		auto run_alloca_escape = [&](AllocaEscapeKind kind, std::string &out_errors) -> bool {
+			const uint8_t *blob = linalg_conf_matvec_array_two_srv_base_dxil;
+			size_t blob_size = sizeof(linalg_conf_matvec_array_two_srv_base_dxil);
+
+			dxil_spv::DXILContainerParser container;
+			if (!container.parse_container(blob, blob_size, false))
+				return false;
+			dxil_spv::LLVMBCParser parser;
+			if (!parser.parse(container.get_blob().data(), container.get_blob().size()))
+				return false;
+
+			LLVMBC::Module &mod = parser.get_module();
+			LLVMBC::LLVMContext &ctx = mod.getContext();
+			LLVMBC::Function *main_fn = mod.getFunction(dxil_spv::String("main"));
+			if (!main_fn || main_fn->empty())
+				return false;
+
+			LLVMBC::BasicBlock *entry_bb = &main_fn->getEntryBlock();
+			LLVMBC::AllocaInst *mat_alloca = nullptr;
+			LLVMBC::StoreInst *first_store = nullptr;
+			LLVMBC::StoreInst *second_store = nullptr;
+			for (auto &inst : *entry_bb)
+			{
+				if (!mat_alloca)
+				{
+					if (auto *al = LLVMBC::dyn_cast<LLVMBC::AllocaInst>(&inst))
+					{
+						if (al->getType()->getPointerElementType()->getTypeID() == LLVMBC::Type::TypeID::ArrayTyID)
+							mat_alloca = al;
+					}
+				}
+				if (auto *st = LLVMBC::dyn_cast<LLVMBC::StoreInst>(&inst))
+				{
+					if (st->getOperand(0)->getType()->getTypeID() == LLVMBC::Type::TypeID::StructTyID)
+					{
+						if (!first_store)
+							first_store = st;
+						else if (!second_store)
+							second_store = st;
+					}
+				}
+			}
+			if (!mat_alloca || !first_store || !second_store)
+				return false;
+
+			LLVMBC::Value *gep0 = first_store->getOperand(1);
+			LLVMBC::Value *gep1 = second_store->getOperand(1);
+			LLVMBC::Value *mat1_val = second_store->getOperand(0);
+			auto *void_ty = LLVMBC::Type::getVoidTy(ctx);
+			auto *i1_ty = LLVMBC::Type::getInt1Ty(ctx);
+			auto *i32_ty = LLVMBC::Type::getInt32Ty(ctx);
+			auto *i8_ptr_ty = LLVMBC::PointerType::get(LLVMBC::Type::getInt8Ty(ctx), 0);
+
+			dxil_spv::Vector<LLVMBC::BasicBlock *> new_bbs;
+			if (kind == AllocaEscapeKind::PhiPtrAlias)
+			{
+				/* Split single-block main at second_store and form a PHINode aliasing gep1. */
+				auto *pre_bb = ctx.construct<LLVMBC::BasicBlock>(ctx);
+				auto *post_bb = ctx.construct<LLVMBC::BasicBlock>(ctx);
+				bool after = false;
+				for (auto &inst : *entry_bb)
+				{
+					if (&inst == second_store)
+					{
+						auto *br = ctx.construct<LLVMBC::BranchInst>(post_bb);
+						pre_bb->add_instruction(br);
+						pre_bb->add_successor(post_bb);
+
+						auto *phi_ptr = ctx.construct<LLVMBC::PHINode>(gep1->getType(), 1);
+						phi_ptr->add_incoming(gep1, pre_bb);
+						post_bb->add_instruction(phi_ptr);
+						after = true;
+						continue;
+					}
+					if (!after)
+						pre_bb->add_instruction(&inst);
+					else
+						post_bb->add_instruction(&inst);
+				}
+				new_bbs.push_back(pre_bb);
+				new_bbs.push_back(post_bb);
+			}
+			else
+			{
+				auto *rebuilt = ctx.construct<LLVMBC::BasicBlock>(ctx);
+				for (auto &inst : *entry_bb)
+				{
+					if (&inst == second_store)
+					{
+						if (kind == AllocaEscapeKind::HelperCallEscape)
+						{
+							/* Internal helper void clobber_slot(Mat* noalias dst, Mat val) { *dst = val; }
+							 * writes mat1_val (from t1) into alloca via CallInst — hidden from naive StoreInst scan! */
+							dxil_spv::Vector<LLVMBC::Type *> param_tys = { gep1->getType(), mat1_val->getType() };
+							auto *fn_ty = ctx.construct<LLVMBC::FunctionType>(ctx, void_ty, std::move(param_tys));
+							uint64_t fid = 0x7fff0002ULL;
+							mod.add_value_name(fid, dxil_spv::String("clobber_slot"));
+							auto *callee = ctx.construct<LLVMBC::Function>(fn_ty, fid, mod);
+							auto *arg_ptr = ctx.construct<LLVMBC::Argument>(gep1->getType(), 0, true);
+							auto *arg_val = ctx.construct<LLVMBC::Argument>(mat1_val->getType(), 1, false);
+							callee->add_argument(arg_ptr);
+							callee->add_argument(arg_val);
+							auto *cbb = ctx.construct<LLVMBC::BasicBlock>(ctx);
+							cbb->add_instruction(ctx.construct<LLVMBC::StoreInst>(arg_ptr, arg_val));
+							cbb->add_instruction(ctx.construct<LLVMBC::ReturnInst>(nullptr));
+							callee->set_basic_blocks({ cbb });
+							mod.add_function_implementation(callee);
+
+							dxil_spv::Vector<LLVMBC::Value *> args = { gep1, mat1_val };
+							auto *call = ctx.construct<LLVMBC::CallInst>(fn_ty, callee, std::move(args));
+							rebuilt->add_instruction(call);
+						}
+						else if (kind == AllocaEscapeKind::MemcpyCallEscape)
+						{
+							auto *bc = ctx.construct<LLVMBC::CastInst>(i8_ptr_ty, mat_alloca, LLVMBC::Instruction::BitCast);
+							dxil_spv::Vector<LLVMBC::Type *> param_tys = { i8_ptr_ty, i8_ptr_ty, i32_ty, i32_ty, i1_ty };
+							auto *fn_ty = ctx.construct<LLVMBC::FunctionType>(ctx, void_ty, std::move(param_tys));
+							uint64_t fid = 0x7fff0001ULL;
+							mod.add_value_name(fid, dxil_spv::String("llvm.memcpy.p0i8.p0i8.i32"));
+							auto *memcpy_fn = ctx.construct<LLVMBC::Function>(fn_ty, fid, mod);
+							dxil_spv::Vector<LLVMBC::Value *> args = {
+								bc, bc,
+								LLVMBC::ConstantInt::get(i32_ty, 8),
+								LLVMBC::ConstantInt::get(i32_ty, 4),
+								LLVMBC::ConstantInt::get(i1_ty, 0)
+							};
+							auto *call = ctx.construct<LLVMBC::CallInst>(fn_ty, memcpy_fn, std::move(args));
+							rebuilt->add_instruction(bc);
+							rebuilt->add_instruction(call);
+						}
+						else if (kind == AllocaEscapeKind::SelectPtrAlias)
+						{
+							auto *sel_ptr = ctx.construct<LLVMBC::SelectInst>(
+							    gep0, gep1, LLVMBC::ConstantInt::get(i1_ty, 1));
+							rebuilt->add_instruction(sel_ptr);
+						}
+						continue;
+					}
+					rebuilt->add_instruction(&inst);
+				}
+				new_bbs.push_back(rebuilt);
+			}
+
+			main_fn->set_basic_blocks(std::move(new_bbs));
+
+			out_errors.clear();
+			dxil_spv_set_thread_log_callback(capture_log_cb, &out_errors);
+			dxil_spv::SPIRVModule spv_module;
+			dxil_spv::Converter converter(parser, nullptr, spv_module);
+			SsboTestRemapper remapper;
+			converter.set_resource_remapping_interface(&remapper);
+			dxil_spv::OptionLinearAlgebraSupport la_opt;
+			la_opt.enabled = true;
+			converter.add_option(la_opt);
+			dxil_spv::OptionMinPrecisionNative16Bit mp_opt;
+			mp_opt.enabled = true;
+			converter.add_option(mp_opt);
+			dxil_spv::OptionMixedDotProduct dot_opt;
+			dot_opt.fp16_fp16_fp32 = true;
+			dot_opt.fp16_fp16_fp16 = true;
+			converter.add_option(dot_opt);
+			if (kind == AllocaEscapeKind::SelectPtrAlias || kind == AllocaEscapeKind::PhiPtrAlias)
+			{
+				dxil_spv::OptionDeadCodeEliminate dce_opt;
+				dce_opt.enabled = true;
+				converter.add_option(dce_opt);
+			}
+
+			auto converted = converter.convert_entry_point();
+			dxil_spv_set_thread_log_callback(nullptr, nullptr);
+			return converted.entry.entry != nullptr;
+		};
+
+		std::string err;
+		bool ctrl_ok = run_alloca_escape(AllocaEscapeKind::NoneControl, err);
+		check("conf-c5 [M1 IR mutator control single-SRV Alloca]: succeeds cleanly", ctrl_ok);
+
+		bool helper_ok = run_alloca_escape(AllocaEscapeKind::HelperCallEscape, err);
+		check("conf-c5 [M1a Alloca pointer passed to helper CallInst clobbering with t1]: fails closed cleanly",
+		      !helper_ok && says(err, "LinAlgMatrixLoadFromDescriptor"));
+
+		bool memcpy_ok = run_alloca_escape(AllocaEscapeKind::MemcpyCallEscape, err);
+		check("conf-c5 [M1b Alloca pointer escaped via llvm.memcpy CallInst]: fails closed cleanly",
+		      !memcpy_ok && says(err, "LinAlgMatrixLoadFromDescriptor"));
+
+		bool sel_ok = run_alloca_escape(AllocaEscapeKind::SelectPtrAlias, err);
+		check("conf-c5 [M1c Alloca pointer aliased via SelectInst]: fails closed cleanly",
+		      !sel_ok && says(err, "LinAlgMatrixLoadFromDescriptor"));
+
+		bool phi_ok = run_alloca_escape(AllocaEscapeKind::PhiPtrAlias, err);
+		check("conf-c5 [M1d Alloca pointer aliased via PHINode]: fails closed cleanly",
+		      !phi_ok && says(err, "LinAlgMatrixLoadFromDescriptor"));
+	}
+
+	/* [M2] Bounded iterative worklist (zero unbounded recursion):
+	 * (a) 512-deep valid SelectInst chain succeeds cleanly & passes spirv-val.
+	 * (b) 4200-deep adversarial SelectInst chain exceeds 4096 step budget & fails closed cleanly. */
+	auto chain512 = compile_fixture_ex(linalg_conf_matvec_select_chain_512_dxil,
+	                                   sizeof(linalg_conf_matvec_select_chain_512_dxil), opts);
+	auto chain512_bda = compile_fixture_ex(linalg_conf_matvec_select_chain_512_dxil,
+	                                       sizeof(linalg_conf_matvec_select_chain_512_dxil), bda_opts);
+	check("conf-c5 [M2a MatVec 512-deep SelectInst chain SSBO+BDA]: succeeds iteratively and passes spirv-val",
+	      chain512.res == DXIL_SPV_SUCCESS &&
+	      count_opcode(chain512.spirv, spv::OpSelect) >= 512 &&
+	      validate_spirv("conf_c5_chain512_ssbo", chain512.spirv) &&
+	      chain512_bda.res == DXIL_SPV_SUCCESS &&
+	      validate_spirv("conf_c5_chain512_bda", chain512_bda.spirv));
+
+	auto chain4200 = compile_fixture_ex(linalg_conf_matvec_select_chain_4200_dxil,
+	                                    sizeof(linalg_conf_matvec_select_chain_4200_dxil), opts);
+	auto chain4200_bda = compile_fixture_ex(linalg_conf_matvec_select_chain_4200_dxil,
+	                                        sizeof(linalg_conf_matvec_select_chain_4200_dxil), bda_opts);
+	check("conf-c5 [M2b MatVec 4200-deep SelectInst chain > budget SSBO+BDA]: fails closed cleanly",
+	      chain4200.res != DXIL_SPV_SUCCESS &&
+	      says(chain4200.errors, "step budget") &&
+	      chain4200_bda.res != DXIL_SPV_SUCCESS &&
+	      says(chain4200_bda.errors, "step budget"));
+
+	/* [L] Conditional store into Alloca (uninitialized else-path): entry-dominating handle H
+	 * and M = LoadFromDescriptor(H), then -> store M to A / else no store / merge -> load A -> MatVec.
+	 * Reading an uninitialized path is undef in source DXIL; once the dominating handle references
+	 * a valid matrix resource, emitting valid SPIR-V against that resource is permitted. */
+	auto uninit_ssbo = compile_fixture_ex(linalg_conf_matvec_uninit_alloca_dxil,
+	                                      sizeof(linalg_conf_matvec_uninit_alloca_dxil), opts);
+	auto uninit_bda = compile_fixture_ex(linalg_conf_matvec_uninit_alloca_dxil,
+	                                     sizeof(linalg_conf_matvec_uninit_alloca_dxil), bda_opts);
+	check("conf-c5 [L uninitialized-path Alloca SSBO+BDA]: compiles cleanly and passes spirv-val",
+	      uninit_ssbo.res == DXIL_SPV_SUCCESS &&
+	      validate_spirv("conf_c5_uninit_alloca_ssbo", uninit_ssbo.spirv) &&
+	      uninit_bda.res == DXIL_SPV_SUCCESS &&
+	      validate_spirv("conf_c5_uninit_alloca_bda", uninit_bda.spirv));
+
+	/* [M] Multi-function shader (fn1 + fn2 called from main): each function uses its own Alloca-backed
+	 * MatVec view; per-function pointer-use cache MUST NOT go stale across function boundaries. */
+	auto two_fn_ssbo = compile_fixture_ex(linalg_conf_matvec_two_fn_alloca_dxil,
+	                                      sizeof(linalg_conf_matvec_two_fn_alloca_dxil), opts);
+	auto two_fn_bda = compile_fixture_ex(linalg_conf_matvec_two_fn_alloca_dxil,
+	                                     sizeof(linalg_conf_matvec_two_fn_alloca_dxil), bda_opts);
+	check("conf-c5 [M multi-function Alloca fn1+fn2 SSBO+BDA]: compiles cleanly with OpFunctionCall and passes spirv-val",
+	      two_fn_ssbo.res == DXIL_SPV_SUCCESS &&
+	      count_opcode(two_fn_ssbo.spirv, spv::OpFunctionCall) >= 2 &&
+	      validate_spirv("conf_c5_two_fn_alloca_ssbo", two_fn_ssbo.spirv) &&
+	      two_fn_bda.res == DXIL_SPV_SUCCESS &&
+	      count_opcode(two_fn_bda.spirv, spv::OpFunctionCall) >= 2 &&
+	      validate_spirv("conf_c5_two_fn_alloca_bda", two_fn_bda.spirv));
+
+	/* [M] Linear scaling test: 1, 256, and 2048 live chained MatVec calls on one Alloca-loaded
+	 * view in a single function (both SSBO and BDA). Measures convert_entry_point() wall-clock ms
+	 * and validates emitted SPIR-V with spirv-val. */
+	{
+		class ScalingRemapper : public dxil_spv::ResourceRemappingInterface
+		{
+		public:
+			bool use_bda = false;
+			explicit ScalingRemapper(bool bda) : use_bda(bda) {}
+
+			bool remap_srv(const dxil_spv::D3DBinding &d3d, dxil_spv::VulkanSRVBinding &vk) override
+			{
+				vk = {};
+				vk.buffer_binding.descriptor_set = d3d.register_space;
+				vk.buffer_binding.binding = d3d.register_index;
+				if (use_bda)
+				{
+					vk.buffer_binding.descriptor_type = dxil_spv::VulkanDescriptorType::BufferDeviceAddress;
+					vk.buffer_binding.root_constant_index = 0;
+				}
+				else
+				{
+					vk.buffer_binding.descriptor_type = dxil_spv::VulkanDescriptorType::SSBO;
+				}
+				return true;
+			}
+			bool remap_sampler(const dxil_spv::D3DBinding &, dxil_spv::VulkanBinding &vk) override
+			{
+				vk = {};
+				return true;
+			}
+			bool remap_uav(const dxil_spv::D3DUAVBinding &d3d, dxil_spv::VulkanUAVBinding &vk) override
+			{
+				vk = {};
+				vk.buffer_binding.descriptor_set = d3d.binding.register_space;
+				vk.buffer_binding.binding = d3d.binding.register_index + 10;
+				if (use_bda)
+				{
+					vk.buffer_binding.descriptor_type = dxil_spv::VulkanDescriptorType::BufferDeviceAddress;
+					vk.buffer_binding.root_constant_index = 1;
+				}
+				else
+				{
+					vk.buffer_binding.descriptor_type = dxil_spv::VulkanDescriptorType::SSBO;
+				}
+				return true;
+			}
+			bool remap_cbv(const dxil_spv::D3DBinding &d3d, dxil_spv::VulkanCBVBinding &vk) override
+			{
+				vk = {};
+				vk.buffer.descriptor_set = d3d.register_space;
+				vk.buffer.binding = d3d.register_index + 20;
+				vk.buffer.descriptor_type = dxil_spv::VulkanDescriptorType::UBO;
+				return true;
+			}
+			bool remap_vertex_input(const dxil_spv::D3DStageIO &, dxil_spv::VulkanStageIO &vk) override
+			{
+				vk = {};
+				return true;
+			}
+			bool remap_stream_output(const dxil_spv::D3DStreamOutput &, dxil_spv::VulkanStreamOutput &vk) override
+			{
+				vk = {};
+				return true;
+			}
+			bool remap_stage_input(const dxil_spv::D3DStageIO &, dxil_spv::VulkanStageIO &vk) override
+			{
+				vk = {};
+				return true;
+			}
+			bool remap_stage_output(const dxil_spv::D3DStageIO &, dxil_spv::VulkanStageIO &vk) override
+			{
+				vk = {};
+				return true;
+			}
+			unsigned get_root_constant_word_count() override { return 0; }
+			unsigned get_root_descriptor_count() override { return use_bda ? 2 : 0; }
+			bool has_nontrivial_stage_input_remapping() override { return false; }
+		};
+
+		auto run_scaling_case = [&](unsigned count, bool use_bda, std::vector<uint32_t> &out_spv,
+		                            double &out_convert_ms) -> bool {
+			out_spv.clear();
+			out_convert_ms = 0.0;
+
+			const uint8_t *blob = linalg_conf_matvec_uninit_alloca_dxil;
+			size_t blob_size = sizeof(linalg_conf_matvec_uninit_alloca_dxil);
+
+			dxil_spv::DXILContainerParser container;
+			if (!container.parse_container(blob, blob_size, false))
+				return false;
+			dxil_spv::LLVMBCParser parser;
+			if (!parser.parse(container.get_blob().data(), container.get_blob().size()))
+				return false;
+
+			LLVMBC::Module &mod = parser.get_module();
+			LLVMBC::LLVMContext &ctx = mod.getContext();
+			LLVMBC::Function *main_fn = mod.getFunction(dxil_spv::String("main"));
+			if (!main_fn || main_fn->empty())
+				return false;
+
+			/* Locate the basic block containing the LinAlgMatVecMul call (opcode 336)
+			 * and replace it with `count` chained live LinAlgMatVecMul calls on the same
+			 * Alloca-loaded matrix view. */
+			LLVMBC::BasicBlock *target_bb = nullptr;
+			LLVMBC::CallInst *orig_mv = nullptr;
+			for (auto &bb : *main_fn)
+			{
+				for (auto &inst : bb)
+				{
+					auto *call = LLVMBC::dyn_cast<LLVMBC::CallInst>(&inst);
+					if (!call || call->getNumOperands() < 5)
+						continue;
+					auto *op_ci = LLVMBC::dyn_cast<LLVMBC::ConstantInt>(call->getOperand(0));
+					if (op_ci && op_ci->getUniqueInteger().getZExtValue() == 336u)
+					{
+						target_bb = &bb;
+						orig_mv = call;
+						break;
+					}
+				}
+				if (orig_mv)
+					break;
+			}
+			if (!target_bb || !orig_mv)
+				return false;
+
+			LLVMBC::Function *mv_callee = orig_mv->getCalledFunction();
+			auto *mv_fn_ty = mv_callee ? mv_callee->getFunctionType() : nullptr;
+			if (!mv_callee || !mv_fn_ty)
+				return false;
+
+			dxil_spv::Vector<LLVMBC::Instruction *> new_insts;
+			LLVMBC::Value *last_mv = nullptr;
+			LLVMBC::Value *orig_bc = nullptr;
+			LLVMBC::Value *new_bc = nullptr;
+
+			for (auto &inst : *target_bb)
+			{
+				if (&inst == orig_mv)
+				{
+					LLVMBC::Value *cur_vec = orig_mv->getOperand(3);
+					for (unsigned i = 0; i < count; i++)
+					{
+						dxil_spv::Vector<LLVMBC::Value *> args;
+						args.reserve(orig_mv->getNumOperands());
+						for (unsigned a = 0; a < orig_mv->getNumOperands(); a++)
+							args.push_back(a == 3 ? cur_vec : orig_mv->getOperand(a));
+						auto *cloned = ctx.construct<LLVMBC::CallInst>(mv_fn_ty, mv_callee, std::move(args));
+						new_insts.push_back(cloned);
+						cur_vec = cloned;
+					}
+					last_mv = cur_vec;
+					continue;
+				}
+				if (auto *bc = LLVMBC::dyn_cast<LLVMBC::CastInst>(&inst))
+				{
+					if (bc->getNumOperands() == 1 && bc->getOperand(0) == orig_mv)
+					{
+						orig_bc = bc;
+						new_bc = ctx.construct<LLVMBC::CastInst>(bc->getType(), last_mv, bc->getOpcode());
+						new_insts.push_back(LLVMBC::cast<LLVMBC::Instruction>(new_bc));
+						continue;
+					}
+				}
+				if (auto *call = LLVMBC::dyn_cast<LLVMBC::CallInst>(&inst))
+				{
+					bool uses_remapped = false;
+					for (unsigned a = 0; a < call->getNumOperands(); a++)
+					{
+						if (call->getOperand(a) == orig_mv || (orig_bc && call->getOperand(a) == orig_bc))
+						{
+							uses_remapped = true;
+							break;
+						}
+					}
+					if (uses_remapped)
+					{
+						dxil_spv::Vector<LLVMBC::Value *> args;
+						args.reserve(call->getNumOperands());
+						for (unsigned a = 0; a < call->getNumOperands(); a++)
+						{
+							LLVMBC::Value *op = call->getOperand(a);
+							if (op == orig_mv)
+								op = last_mv;
+							else if (orig_bc && op == orig_bc)
+								op = new_bc;
+							args.push_back(op);
+						}
+						LLVMBC::Function *callee = call->getCalledFunction();
+						auto *rebuilt_call = ctx.construct<LLVMBC::CallInst>(
+						    callee->getFunctionType(), callee, std::move(args));
+						new_insts.push_back(rebuilt_call);
+						continue;
+					}
+				}
+				new_insts.push_back(&inst);
+			}
+
+			std::unordered_map<LLVMBC::BasicBlock *, LLVMBC::BasicBlock *> bb_remap;
+			dxil_spv::Vector<LLVMBC::BasicBlock *> bbs;
+			for (auto &bb : *main_fn)
+			{
+				auto *nb = ctx.construct<LLVMBC::BasicBlock>(ctx);
+				bb_remap[&bb] = nb;
+				bbs.push_back(nb);
+			}
+
+			for (auto &bb : *main_fn)
+			{
+				auto *nb = bb_remap[&bb];
+				if (&bb == target_bb)
+				{
+					for (auto *ins : new_insts)
+						nb->add_instruction(ins);
+					continue;
+				}
+				auto *term = bb.getTerminator();
+				for (auto &ins : bb)
+				{
+					if (&ins == term)
+					{
+						if (auto *br = LLVMBC::dyn_cast<LLVMBC::BranchInst>(term))
+						{
+							if (br->isConditional())
+							{
+								auto *t_bb = bb_remap[br->getSuccessor(0)];
+								auto *f_bb = bb_remap[br->getSuccessor(1)];
+								nb->add_instruction(ctx.construct<LLVMBC::BranchInst>(t_bb, f_bb, br->getCondition()));
+								nb->add_successor(t_bb);
+								nb->add_successor(f_bb);
+							}
+							else
+							{
+								auto *d_bb = bb_remap[br->getSuccessor(0)];
+								nb->add_instruction(ctx.construct<LLVMBC::BranchInst>(d_bb));
+								nb->add_successor(d_bb);
+							}
+							continue;
+						}
+					}
+					nb->add_instruction(&ins);
+				}
+			}
+			main_fn->set_basic_blocks(std::move(bbs));
+
+			std::string errors;
+			dxil_spv_set_thread_log_callback(capture_log_cb, &errors);
+			dxil_spv::SPIRVModule spv_module;
+			dxil_spv::Converter converter(parser, nullptr, spv_module);
+			ScalingRemapper remapper(use_bda);
+			converter.set_resource_remapping_interface(&remapper);
+			if (use_bda)
+			{
+				dxil_spv::OptionPhysicalStorageBuffer phys;
+				phys.enable = true;
+				converter.add_option(phys);
+			}
+			dxil_spv::OptionLinearAlgebraSupport la_opt;
+			la_opt.enabled = true;
+			converter.add_option(la_opt);
+			dxil_spv::OptionMinPrecisionNative16Bit mp_opt;
+			mp_opt.enabled = true;
+			converter.add_option(mp_opt);
+
+			auto t0 = std::chrono::steady_clock::now();
+			auto converted = converter.convert_entry_point();
+			auto t1 = std::chrono::steady_clock::now();
+			out_convert_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+			dxil_spv_set_thread_log_callback(nullptr, nullptr);
+
+			if (!converted.entry.entry)
+				return false;
+
+			dxil_spv::CFGStructurizer structurizer(converted.entry.entry, *converted.node_pool, spv_module);
+			spv_module.set_entry_build_point(converted.entry.func);
+			structurizer.run_structurizer();
+			spv_module.emit_entry_point_function_body(structurizer);
+
+			dxil_spv::Vector<uint32_t> raw_spv;
+			if (!spv_module.finalize_spirv(raw_spv))
+				return false;
+			out_spv.assign(raw_spv.begin(), raw_spv.end());
+			return !out_spv.empty();
+		};
+
+		const unsigned counts[3] = { 1u, 256u, 2048u };
+		for (int mode = 0; mode < 2; mode++)
+		{
+			bool use_bda = (mode == 1);
+			double ms[3] = { 0.0, 0.0, 0.0 };
+			bool all_ok = true;
+			for (int ci = 0; ci < 3; ci++)
+			{
+				std::vector<uint32_t> spv;
+				char tag[64];
+				snprintf(tag, sizeof(tag), "conf_c5_scale_%u_%s", counts[ci], use_bda ? "bda" : "ssbo");
+				bool ok = run_scaling_case(counts[ci], use_bda, spv, ms[ci]);
+				if (!ok || !validate_spirv(tag, spv))
+					all_ok = false;
+			}
+			printf("BENCH conf-c5 Alloca MatVec scaling (%s): N=1 %.3f ms, N=256 %.3f ms, N=2048 %.3f ms (2048/256=%.2fx)\n",
+			       use_bda ? "BDA" : "SSBO", ms[0], ms[1], ms[2], ms[1] > 0.0 ? (ms[2] / ms[1]) : 0.0);
+			check(use_bda
+			          ? "conf-c5 [M Alloca MatVec scaling 1/256/2048 BDA]: all compile and pass spirv-val"
+			          : "conf-c5 [M Alloca MatVec scaling 1/256/2048 SSBO]: all compile and pass spirv-val",
+			      all_ok);
+		}
+	}
+}
+
 static bool write_spv_file(const std::string &path, const std::vector<uint32_t> &words)
 {
 	FILE *f = fopen(path.c_str(), "wb");
@@ -1754,6 +2491,7 @@ int main(int argc, char **argv)
 	test_conf_c2_partial_word_convert();
 	test_conf_c3_element_bounds_check();
 	test_conf_c4_tgsm_element_scaling();
+	test_conf_c5_thread_matrix_views();
 
 	dxil_spv_end_thread_allocator_context();
 

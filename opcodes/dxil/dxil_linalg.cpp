@@ -6005,17 +6005,719 @@ enum class LinAlgMatVecDotMode
 	Float16Dot2F32,
 };
 
+static constexpr size_t kMaxLinAlgViewResolutionSteps = 4096;
+
+static bool linalg_consume_view_step(size_t &steps)
+{
+	if (++steps > kMaxLinAlgViewResolutionSteps)
+	{
+		LOGE("Linear Algebra thread matrix view resolution exceeded step budget (%zu).\n",
+		     kMaxLinAlgViewResolutionSteps);
+		return false;
+	}
+	return true;
+}
+
+static const llvm::Value *strip_linalg_ptr_casts_and_geps(const llvm::Value *ptr, size_t &steps)
+{
+	while (ptr)
+	{
+		if (auto *gep = llvm::dyn_cast<llvm::GetElementPtrInst>(ptr))
+		{
+			if (!linalg_consume_view_step(steps))
+				return nullptr;
+			ptr = gep->getOperand(0);
+			continue;
+		}
+		if (auto *cast = llvm::dyn_cast<llvm::CastInst>(ptr))
+		{
+			if (cast->getOpcode() == llvm::Instruction::BitCast)
+			{
+				if (!linalg_consume_view_step(steps))
+					return nullptr;
+				ptr = cast->getOperand(0);
+				continue;
+			}
+		}
+		break;
+	}
+	return ptr;
+}
+
+static bool linalg_is_benign_pointer_intrinsic(const llvm::CallInst *call)
+{
+	const llvm::Function *callee = call ? call->getCalledFunction() : nullptr;
+	if (!callee)
+		return false;
+	const auto &name = callee->getName();
+	auto matches_prefix = [&](const char *prefix, size_t len) -> bool {
+		if (name.size() < len || memcmp(name.data(), prefix, len) != 0)
+			return false;
+		return name.size() == len || name[len] == '.';
+	};
+	return matches_prefix("llvm.lifetime.start", 19) ||
+	       matches_prefix("llvm.lifetime.end", 17) ||
+	       matches_prefix("llvm.dbg.declare", 16) ||
+	       matches_prefix("llvm.dbg.value", 14);
+}
+
+static bool linalg_spv_id_dominates_current_block(Converter::Impl &impl, spv::Id id)
+{
+	if (!id || !impl.current_bb)
+		return false;
+
+	auto &builder = impl.builder();
+	if (spv::Instruction *global_inst = builder.getInstruction(id))
+	{
+		if (global_inst->getOpCode() == spv::OpVariable &&
+		    builder.getStorageClass(id) != spv::StorageClassFunction)
+			return true;
+	}
+
+	auto use_bb_itr = impl.bb_map.find(impl.current_bb);
+	if (use_bb_itr == impl.bb_map.end() || !use_bb_itr->second || !use_bb_itr->second->node)
+		return false;
+	const CFGNode *use_node = use_bb_itr->second->node;
+	auto &cache = impl.linalg.function_view_cache;
+
+	auto index_node_defs = [&](const CFGNode *node) {
+		auto &scanned = cache.spv_node_scanned[node];
+		const size_t phi_count = node->ir.phi.size();
+		for (size_t i = scanned.first; i < phi_count; i++)
+		{
+			if (node->ir.phi[i].id)
+				cache.spv_id_def_node[node->ir.phi[i].id] = node;
+		}
+		scanned.first = phi_count;
+
+		const size_t op_count = node->ir.operations.size();
+		for (size_t i = scanned.second; i < op_count; i++)
+		{
+			const Operation *op = node->ir.operations[i];
+			if (op && op->id)
+				cache.spv_id_def_node[op->id] = node;
+		}
+		scanned.second = op_count;
+	};
+
+	const CFGNode *def_node = nullptr;
+	auto def_itr = cache.spv_id_def_node.find(id);
+	if (def_itr == cache.spv_id_def_node.end())
+	{
+		/* Incrementally index any operations emitted into use_node since the last check.
+		 * Anything already emitted into use_node strictly precedes the current emission point. */
+		index_node_defs(use_node);
+		def_itr = cache.spv_id_def_node.find(id);
+	}
+
+	if (def_itr != cache.spv_id_def_node.end())
+	{
+		def_node = def_itr->second;
+	}
+	else
+	{
+		/* Step 1: incrementally index predecessor blocks until id is located.
+		 * Each emitted SPIR-V operation is scanned at most once per function. */
+		Vector<const CFGNode *> queue;
+		UnorderedSet<const CFGNode *> seen;
+		queue.push_back(use_node);
+		seen.insert(use_node);
+		for (size_t qi = 0; qi < queue.size(); qi++)
+		{
+			const CFGNode *n = queue[qi];
+			if (n != use_node)
+			{
+				index_node_defs(n);
+				def_itr = cache.spv_id_def_node.find(id);
+				if (def_itr != cache.spv_id_def_node.end())
+				{
+					def_node = def_itr->second;
+					break;
+				}
+			}
+			for (const CFGNode *pred : n->get_pred())
+			{
+				if (pred && seen.insert(pred).second)
+					queue.push_back(pred);
+			}
+		}
+	}
+
+	if (!def_node)
+		return false;
+	if (def_node == use_node)
+		return true;
+
+	auto &dom_for_def = cache.dom_cache[def_node];
+	auto dom_itr = dom_for_def.find(use_node);
+	if (dom_itr != dom_for_def.end())
+		return dom_itr->second;
+
+	/* Step 2: backward BFS from use_node blocking def_node (bounded by reachable blocks
+	 * in the current function and cached per (def_node, use_node) pair).
+	 * If any function entry block (no predecessors, or tagged "0") is reachable
+	 * without passing through def_node, then def_node does NOT dominate use_node. */
+	Vector<const CFGNode *> queue;
+	UnorderedSet<const CFGNode *> seen;
+	bool hit_def = false;
+	bool dominates = true;
+	queue.push_back(use_node);
+	seen.insert(use_node);
+	for (size_t qi = 0; qi < queue.size(); qi++)
+	{
+		const CFGNode *n = queue[qi];
+		if (n->get_pred().empty() || n->name == "0")
+		{
+			dominates = false;
+			break;
+		}
+		for (const CFGNode *pred : n->get_pred())
+		{
+			if (!pred)
+				continue;
+			if (pred == def_node)
+			{
+				hit_def = true;
+				continue;
+			}
+			if (seen.insert(pred).second)
+				queue.push_back(pred);
+		}
+	}
+
+	bool result = dominates && hit_def;
+	dom_for_def[use_node] = result;
+	return result;
+}
+
+static bool linalg_handle_dominates_current_block(Converter::Impl &impl, const llvm::Value *handle_val)
+{
+	if (!handle_val)
+		return false;
+	auto val_itr = impl.value_map.find(handle_val);
+	if (val_itr == impl.value_map.end() || !val_itr->second)
+		return false;
+
+	spv::Id handle_id = val_itr->second;
+	auto meta_itr = impl.handle_to_resource_meta.find(handle_id);
+	if (meta_itr == impl.handle_to_resource_meta.end())
+		return false;
+
+	const auto &meta = meta_itr->second;
+	if (meta.storage != spv::StorageClassStorageBuffer &&
+	    meta.storage != spv::StorageClassPhysicalStorageBuffer)
+		return false;
+
+	if (!linalg_spv_id_dominates_current_block(impl, handle_id))
+		return false;
+
+	if (meta.storage == spv::StorageClassStorageBuffer)
+	{
+		for (const auto &alias : meta.var_alias_group)
+		{
+			if (alias.var_id && !linalg_spv_id_dominates_current_block(impl, alias.var_id))
+				return false;
+		}
+	}
+
+	return true;
+}
+
+static bool linalg_handle_index_matches(const llvm::Value *a, const llvm::Value *b)
+{
+	if (a == b)
+		return true;
+	auto *ca = a ? llvm::dyn_cast<llvm::ConstantInt>(a) : nullptr;
+	auto *cb = b ? llvm::dyn_cast<llvm::ConstantInt>(b) : nullptr;
+	if (ca && cb)
+		return ca->getUniqueInteger().getZExtValue() == cb->getUniqueInteger().getZExtValue();
+	return false;
+}
+
+static const llvm::Value *unwrap_linalg_annotate_handle(const llvm::Value *h)
+{
+	auto *call = h ? llvm::dyn_cast<llvm::CallInst>(h) : nullptr;
+	if (call && call->getNumOperands() >= 2)
+	{
+		uint32_t op = 0;
+		if (get_constant_operand(call, 0, &op) && op == uint32_t(DXIL::Op::AnnotateHandle))
+			return call->getOperand(1);
+	}
+	return h;
+}
+
+static bool are_linalg_thread_handles_compatible(Converter::Impl &impl,
+                                                 const llvm::Value *h_a,
+                                                 const llvm::Value *h_b)
+{
+	if (!h_a || !h_b)
+		return false;
+
+	auto val_a = impl.value_map.find(h_a);
+	auto val_b = impl.value_map.find(h_b);
+	if (val_a == impl.value_map.end() || val_b == impl.value_map.end() ||
+	    !val_a->second || !val_b->second)
+		return false;
+
+	spv::Id id_a = val_a->second;
+	spv::Id id_b = val_b->second;
+	auto meta_a_itr = impl.handle_to_resource_meta.find(id_a);
+	auto meta_b_itr = impl.handle_to_resource_meta.find(id_b);
+	if (meta_a_itr == impl.handle_to_resource_meta.end() ||
+	    meta_b_itr == impl.handle_to_resource_meta.end())
+		return false;
+
+	if (h_a == h_b)
+		return true;
+
+	const auto &ma = meta_a_itr->second;
+	const auto &mb = meta_b_itr->second;
+	if (ma.storage != mb.storage ||
+	    ma.kind != mb.kind ||
+	    ma.stride != mb.stride ||
+	    ma.non_uniform != mb.non_uniform ||
+	    ma.aliased != mb.aliased ||
+	    ma.force_scalar_alignment != mb.force_scalar_alignment ||
+	    ma.index_offset_id != mb.index_offset_id ||
+	    ma.exact_size_id != mb.exact_size_id)
+		return false;
+
+	auto srv_a = impl.llvm_value_to_srv_resource_index_map.find(h_a);
+	auto srv_b = impl.llvm_value_to_srv_resource_index_map.find(h_b);
+	bool has_srv_a = (srv_a != impl.llvm_value_to_srv_resource_index_map.end());
+	bool has_srv_b = (srv_b != impl.llvm_value_to_srv_resource_index_map.end());
+	if (has_srv_a != has_srv_b || (has_srv_a && srv_a->second != srv_b->second))
+		return false;
+
+	if (ma.storage == spv::StorageClassStorageBuffer)
+	{
+		/* Require exact SPIR-V SSBO pointer ID equality: checking only var_id would
+		 * falsely merge distinct descriptor-array elements (bufs[0] vs bufs[1]) or
+		 * ResourceDescriptorHeap handles that share the same array OpVariable. */
+		return id_a == id_b;
+	}
+
+	if (ma.storage == spv::StorageClassPhysicalStorageBuffer)
+	{
+		if (id_a == id_b)
+			return true;
+
+		/* Separate AnnotateHandle calls on the same non-arrayed, non-bindless BDA root
+		 * descriptor emit separate OpLoad IDs of the same immutable root descriptor VA.
+		 * Require exact root-descriptor identity; dominance of the chosen ID is verified
+		 * separately before emitting MatVec instructions. */
+		if (!has_srv_a || srv_a->second >= impl.srv_index_to_reference.size())
+			return false;
+		const auto &ref = impl.srv_index_to_reference[srv_a->second];
+		if (ref.base_resource_is_array || ref.bindless ||
+		    (!ref.root_descriptor && ref.local_root_signature_entry < 0))
+			return false;
+
+		const llvm::Value *raw_a = unwrap_linalg_annotate_handle(h_a);
+		const llvm::Value *raw_b = unwrap_linalg_annotate_handle(h_b);
+		auto *ca = raw_a ? llvm::dyn_cast<llvm::CallInst>(raw_a) : nullptr;
+		auto *cb = raw_b ? llvm::dyn_cast<llvm::CallInst>(raw_b) : nullptr;
+		if (!ca || !cb || ca->getNumOperands() < 3 || cb->getNumOperands() < 3)
+			return false;
+		uint32_t op_a = 0, op_b = 0;
+		if (!get_constant_operand(ca, 0, &op_a) || !get_constant_operand(cb, 0, &op_b) ||
+		    op_a != op_b)
+			return false;
+		if (op_a == uint32_t(DXIL::Op::CreateHandle))
+		{
+			return ca->getNumOperands() >= 4 && cb->getNumOperands() >= 4 &&
+			       linalg_handle_index_matches(ca->getOperand(3), cb->getOperand(3));
+		}
+		if (op_a == uint32_t(DXIL::Op::CreateHandleFromBinding))
+			return linalg_handle_index_matches(ca->getOperand(2), cb->getOperand(2));
+		return false;
+	}
+
+	return false;
+}
+
+static const LinAlgPtrUseMap &get_or_build_linalg_pointer_use_map(Converter::Impl &impl)
+{
+	auto &cache = impl.linalg.function_view_cache;
+	if (cache.ptr_use_map_built)
+		return cache.ptr_use_map;
+
+	auto &out_users = cache.ptr_use_map;
+	auto record_if_ptr = [&](const llvm::Value *op, const llvm::Instruction *user) {
+		if (!op || !op->getType() || op->getType()->getTypeID() != llvm::Type::TypeID::PointerTyID)
+			return;
+		auto &list = out_users[op];
+		if (list.empty() || list.back() != user)
+			list.push_back(user);
+	};
+
+	if (cache.function_bbs)
+	{
+		for (const llvm::BasicBlock *bb : *cache.function_bbs)
+		{
+			if (!bb)
+				continue;
+			for (const auto &inst : *bb)
+			{
+				unsigned num_ops = inst.getNumOperands();
+				for (unsigned i = 0; i < num_ops; i++)
+					record_if_ptr(inst.getOperand(i), &inst);
+
+				if (auto *phi = llvm::dyn_cast<llvm::PHINode>(&inst))
+				{
+					unsigned n = phi->getNumIncomingValues();
+					for (unsigned i = 0; i < n; i++)
+						record_if_ptr(phi->getIncomingValue(i), &inst);
+				}
+				else if (auto *ret = llvm::dyn_cast<llvm::ReturnInst>(&inst))
+				{
+					record_if_ptr(ret->getReturnValue(), &inst);
+				}
+				else if (auto *br = llvm::dyn_cast<llvm::BranchInst>(&inst))
+				{
+					record_if_ptr(br->getCondition(), &inst);
+				}
+				else if (auto *sw = llvm::dyn_cast<llvm::SwitchInst>(&inst))
+				{
+					record_if_ptr(sw->getCondition(), &inst);
+				}
+				else if (auto *al = llvm::dyn_cast<llvm::AllocaInst>(&inst))
+				{
+					record_if_ptr(al->getArraySize(), &inst);
+				}
+			}
+		}
+	}
+
+	cache.ptr_use_map_built = true;
+	return out_users;
+}
+
+static bool collect_linalg_alloca_stores(Converter::Impl &impl,
+                                         const llvm::AllocaInst *alloca_inst,
+                                         size_t &steps,
+                                         Vector<const llvm::Value *> &out_stored_values)
+{
+	auto &cache = impl.linalg.function_view_cache;
+	auto cached = cache.alloca_stores.find(alloca_inst);
+	if (cached != cache.alloca_stores.end())
+	{
+		if (!cached->second.valid)
+			return false;
+		for (const llvm::Value *sv : cached->second.stored_values)
+		{
+			if (!linalg_consume_view_step(steps))
+				return false;
+			out_stored_values.push_back(sv);
+		}
+		return true;
+	}
+
+	const LinAlgPtrUseMap &ptr_users = get_or_build_linalg_pointer_use_map(impl);
+
+	Vector<const llvm::Value *> ptr_worklist;
+	UnorderedSet<const llvm::Value *> ptr_visited;
+	ptr_worklist.push_back(alloca_inst);
+	ptr_visited.insert(alloca_inst);
+
+	Vector<const llvm::Value *> collected_stores;
+	bool escaped_or_invalid = false;
+
+	while (!ptr_worklist.empty())
+	{
+		const llvm::Value *cur = ptr_worklist.back();
+		ptr_worklist.pop_back();
+		if (!linalg_consume_view_step(steps))
+			return false;
+
+		auto users_itr = ptr_users.find(cur);
+		if (users_itr == ptr_users.end())
+			continue;
+
+		for (const llvm::Instruction *user : users_itr->second)
+		{
+			if (!linalg_consume_view_step(steps))
+				return false;
+
+			if (auto *store = llvm::dyn_cast<llvm::StoreInst>(user))
+			{
+				/* Allow storing into the alloca pointer only; fail closed if the pointer
+				 * itself escapes as the stored value operand. */
+				if (store->getNumOperands() < 2 ||
+				    store->getOperand(1) != cur ||
+				    store->getOperand(0) == cur)
+				{
+					escaped_or_invalid = true;
+					break;
+				}
+				collected_stores.push_back(store->getOperand(0));
+			}
+			else if (auto *load = llvm::dyn_cast<llvm::LoadInst>(user))
+			{
+				if (load->getNumOperands() < 1 || load->getPointerOperand() != cur)
+				{
+					escaped_or_invalid = true;
+					break;
+				}
+			}
+			else if (auto *gep = llvm::dyn_cast<llvm::GetElementPtrInst>(user))
+			{
+				if (gep->getNumOperands() < 1 || gep->getOperand(0) != cur)
+				{
+					escaped_or_invalid = true;
+					break;
+				}
+				for (unsigned i = 1; i < gep->getNumOperands(); i++)
+				{
+					if (gep->getOperand(i) == cur)
+					{
+						escaped_or_invalid = true;
+						break;
+					}
+				}
+				if (escaped_or_invalid)
+					break;
+				if (ptr_visited.insert(gep).second)
+					ptr_worklist.push_back(gep);
+			}
+			else if (auto *cast = llvm::dyn_cast<llvm::CastInst>(user))
+			{
+				if (cast->getOpcode() != llvm::Instruction::BitCast ||
+				    cast->getNumOperands() < 1 ||
+				    cast->getOperand(0) != cur ||
+				    !cast->getType() ||
+				    cast->getType()->getTypeID() != llvm::Type::TypeID::PointerTyID)
+				{
+					escaped_or_invalid = true;
+					break;
+				}
+				if (ptr_visited.insert(cast).second)
+					ptr_worklist.push_back(cast);
+			}
+			else if (auto *call = llvm::dyn_cast<llvm::CallInst>(user))
+			{
+				if (!linalg_is_benign_pointer_intrinsic(call))
+				{
+					escaped_or_invalid = true;
+					break;
+				}
+			}
+			else
+			{
+				/* Fail closed on SelectInst, PHINode, ICmpInst, PtrToIntInst, AddrSpaceCast,
+				 * AtomicRMWInst, AtomicCmpXchgInst, ReturnInst, or any other pointer escape/alias. */
+				escaped_or_invalid = true;
+				break;
+			}
+		}
+
+		if (escaped_or_invalid)
+			break;
+	}
+
+	LinAlgAllocaStoreCacheEntry entry;
+	entry.valid = !escaped_or_invalid && !collected_stores.empty();
+	if (entry.valid)
+		entry.stored_values = std::move(collected_stores);
+
+	auto inserted = cache.alloca_stores.emplace(alloca_inst, std::move(entry));
+	if (!inserted.first->second.valid)
+		return false;
+
+	for (const llvm::Value *sv : inserted.first->second.stored_values)
+		out_stored_values.push_back(sv);
+	return true;
+}
+
+static bool collect_linalg_thread_matrix_leaves(Converter::Impl &impl,
+                                                const llvm::Value *root_val,
+                                                Vector<const LinAlgThreadMatrixView *> &leaves)
+{
+	if (!root_val)
+		return false;
+
+	Vector<const llvm::Value *> worklist;
+	UnorderedSet<const llvm::Value *> visited;
+	UnorderedSet<const llvm::AllocaInst *> checked_allocas;
+	size_t steps = 0;
+
+	worklist.push_back(root_val);
+	visited.insert(root_val);
+
+	auto enqueue = [&](const llvm::Value *v) -> bool {
+		if (!v)
+			return false;
+		if (visited.insert(v).second)
+			worklist.push_back(v);
+		return true;
+	};
+
+	while (!worklist.empty())
+	{
+		const llvm::Value *val = worklist.back();
+		worklist.pop_back();
+		if (!linalg_consume_view_step(steps))
+			return false;
+
+		auto direct = impl.linalg.thread_matrix_views.find(val);
+		if (direct != impl.linalg.thread_matrix_views.end())
+		{
+			leaves.push_back(&direct->second);
+			continue;
+		}
+
+		if (auto *sel = llvm::dyn_cast<llvm::SelectInst>(val))
+		{
+			if (!enqueue(sel->getOperand(1)) || !enqueue(sel->getOperand(2)))
+				return false;
+			continue;
+		}
+
+		if (auto *phi = llvm::dyn_cast<llvm::PHINode>(val))
+		{
+			unsigned count = phi->getNumIncomingValues();
+			if (count == 0)
+				return false;
+			for (unsigned i = 0; i < count; i++)
+			{
+				if (!enqueue(phi->getIncomingValue(i)))
+					return false;
+			}
+			continue;
+		}
+
+		if (auto *load = llvm::dyn_cast<llvm::LoadInst>(val))
+		{
+			const llvm::Value *root_ptr = strip_linalg_ptr_casts_and_geps(load->getPointerOperand(), steps);
+			auto *alloca_inst = root_ptr ? llvm::dyn_cast<llvm::AllocaInst>(root_ptr) : nullptr;
+			if (!alloca_inst)
+				return false;
+
+			if (!checked_allocas.insert(alloca_inst).second)
+				continue;
+
+			/* Reading an Alloca on a path before any store is already undefined (undef) in
+			 * source DXIL; once the resolved handle dominates the use and references a valid
+			 * matrix resource, emitting valid SPIR-V against that resource is permitted. */
+			Vector<const llvm::Value *> stored_values;
+			if (!collect_linalg_alloca_stores(impl, alloca_inst, steps, stored_values))
+				return false;
+
+			for (const llvm::Value *sv : stored_values)
+			{
+				if (!enqueue(sv))
+					return false;
+			}
+			continue;
+		}
+
+		if (auto *ext = llvm::dyn_cast<llvm::ExtractValueInst>(val))
+		{
+			if (!enqueue(ext->getAggregateOperand()))
+				return false;
+			continue;
+		}
+
+		if (auto *ins = llvm::dyn_cast<llvm::InsertValueInst>(val))
+		{
+			if (!enqueue(ins->getInsertedValueOperand()))
+				return false;
+			const llvm::Value *agg = ins->getAggregateOperand();
+			if (agg && !llvm::isa<llvm::UndefValue>(agg))
+			{
+				if (!enqueue(agg))
+					return false;
+			}
+			continue;
+		}
+
+		return false;
+	}
+
+	return !leaves.empty();
+}
+
+static bool resolve_linalg_thread_matrix_view(Converter::Impl &impl,
+                                              const llvm::Value *mat_val,
+                                              LinAlgThreadMatrixView *out_view)
+{
+	auto direct = impl.linalg.thread_matrix_views.find(mat_val);
+	if (direct != impl.linalg.thread_matrix_views.end())
+	{
+		if (!linalg_handle_dominates_current_block(impl, direct->second.handle_val))
+			return false;
+		*out_view = direct->second;
+		return true;
+	}
+
+	Vector<const LinAlgThreadMatrixView *> leaves;
+	if (!collect_linalg_thread_matrix_leaves(impl, mat_val, leaves))
+		return false;
+
+	LinAlgThreadMatrixView merged = *leaves[0];
+	for (size_t i = 1; i < leaves.size(); i++)
+	{
+		const LinAlgThreadMatrixView &leaf = *leaves[i];
+		if (leaf.layout != merged.layout ||
+		    leaf.mat.component != merged.mat.component ||
+		    leaf.mat.rows != merged.mat.rows ||
+		    leaf.mat.cols != merged.mat.cols ||
+		    leaf.mat.use != merged.mat.use ||
+		    leaf.mat.scope != merged.mat.scope ||
+		    !are_linalg_thread_handles_compatible(impl, merged.handle_val, leaf.handle_val))
+		{
+			return false;
+		}
+		merged.stride_aligned4 = merged.stride_aligned4 && leaf.stride_aligned4;
+		if (leaf.alignment < merged.alignment)
+			merged.alignment = leaf.alignment;
+	}
+
+	const llvm::Value *dominating_handle = nullptr;
+	for (const LinAlgThreadMatrixView *leaf : leaves)
+	{
+		if (linalg_handle_dominates_current_block(impl, leaf->handle_val))
+		{
+			dominating_handle = leaf->handle_val;
+			break;
+		}
+	}
+	if (!dominating_handle)
+		return false;
+	merged.handle_val = dominating_handle;
+
+	auto mat_id_itr = impl.value_map.find(mat_val);
+	if (mat_id_itr == impl.value_map.end() || !mat_id_itr->second)
+		return false;
+	spv::Id mat_id = mat_id_itr->second;
+
+	spv::Id u32_type = impl.builder().makeUintType(32);
+	auto *off_ext = impl.allocate(spv::OpCompositeExtract, u32_type);
+	off_ext->add_id(mat_id);
+	off_ext->add_literal(0);
+	impl.add(off_ext);
+
+	auto *stride_ext = impl.allocate(spv::OpCompositeExtract, u32_type);
+	stride_ext->add_id(mat_id);
+	stride_ext->add_literal(1);
+	impl.add(stride_ext);
+
+	merged.byte_offset_id = off_ext->id;
+	merged.byte_stride_id = stride_ext->id;
+	*out_view = merged;
+	return true;
+}
+
 static bool emit_linalg_mat_vec_mul(Converter::Impl &impl, const llvm::CallInst *instruction, bool has_bias)
 {
 	const llvm::Value *mat_val = instruction->getOperand(1);
-	auto view_itr = impl.linalg.thread_matrix_views.find(mat_val);
-	if (view_itr == impl.linalg.thread_matrix_views.end())
+	LinAlgThreadMatrixView view = {};
+	if (!resolve_linalg_thread_matrix_view(impl, mat_val, &view))
 	{
-		LOGE("Linear Algebra %s: matrix operand must originate from LinAlgMatrixLoadFromDescriptor.\n",
+		LOGE("Linear Algebra %s: matrix operand must originate from compatible LinAlgMatrixLoadFromDescriptor calls.\n",
 		     has_bias ? "LinAlgMatVecMulAdd" : "LinAlgMatVecMul");
 		return false;
 	}
-	const LinAlgThreadMatrixView view = view_itr->second;
 
 	uint32_t out_signed_raw = 0, in_interp_raw = 0;
 	if (!get_constant_operand(instruction, 2, &out_signed_raw) ||

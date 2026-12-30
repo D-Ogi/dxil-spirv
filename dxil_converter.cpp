@@ -9699,6 +9699,21 @@ bool Converter::Impl::build_callee_functions(CFGNodePool &pool,
 
 CFGNode *Converter::Impl::convert_function(const Vector<llvm::BasicBlock *> &visit_order, bool primary_code)
 {
+	struct LinAlgFunctionCacheScope
+	{
+		LinAlgFunctionViewCache &cache;
+		LinAlgFunctionCacheScope(LinAlgFunctionViewCache &c,
+		                         const Vector<llvm::BasicBlock *> &bbs)
+		    : cache(c)
+		{
+			cache.reset(&bbs);
+		}
+		~LinAlgFunctionCacheScope()
+		{
+			cache.reset(nullptr);
+		}
+	} linalg_cache_scope(linalg.function_view_cache, visit_order);
+
 	bool has_partial_unroll = false;
 
 	for (auto *bb : visit_order)
