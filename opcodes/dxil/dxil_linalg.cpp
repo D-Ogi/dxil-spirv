@@ -2159,6 +2159,17 @@ static bool emit_linalg_load_from_descriptor(Converter::Impl &impl, const llvm::
 		view.byte_stride_id = stride_id;
 		view.layout = LinAlgMatrixLayout(layout_raw);
 		view.alignment = align_bytes;
+		if (view.layout == LinAlgMatrixLayout::MulOptimal ||
+		    view.layout == LinAlgMatrixLayout::MulOptimalTranspose ||
+		    view.layout == LinAlgMatrixLayout::OuterProductOptimal ||
+		    view.layout == LinAlgMatrixLayout::OuterProductOptimalTranspose)
+		{
+			view.stride_aligned4 = true;
+		}
+		else if (auto *ci = llvm::dyn_cast<llvm::ConstantInt>(instruction->getOperand(3)))
+		{
+			view.stride_aligned4 = (ci->getUniqueInteger().getZExtValue() % 4u) == 0u;
+		}
 		view.mat = *mat;
 		impl.linalg.thread_matrix_views[instruction] = view;
 
@@ -3412,6 +3423,67 @@ static spv::Id load_linalg_raw_element(Converter::Impl &impl,
 		return bc->id;
 	}
 
+	return 0;
+}
+
+/* Emits a 4-byte aligned u32 word load from a RawBuffer SRV (SSBO or BDA) at byte_addr_id. */
+static spv::Id load_linalg_u32_word(Converter::Impl &impl,
+                                    const Converter::Impl::ResourceMeta &meta,
+                                    spv::Id handle_id,
+                                    spv::Id byte_addr_id)
+{
+	auto &builder = impl.builder();
+	spv::Id u32_type = builder.makeUintType(32);
+
+	ReferenceVkMemoryModel vkmm = meta.vkmm;
+	if (impl.execution_mode_meta.memory_model == spv::MemoryModelVulkan)
+		vkmm.non_private = true;
+
+	auto *word_idx = impl.allocate(spv::OpShiftRightLogical, u32_type);
+	word_idx->add_id(byte_addr_id);
+	word_idx->add_id(builder.makeUintConstant(2));
+	impl.add(word_idx);
+
+	if (meta.storage == spv::StorageClassStorageBuffer)
+	{
+		spv::Id ssbo = get_buffer_alias_handle(impl, meta, handle_id, RawType::Integer, RawWidth::B32, 1);
+		if (!ssbo)
+			return 0;
+		auto *chain = impl.allocate(spv::OpAccessChain,
+		                            builder.makePointer(spv::StorageClassStorageBuffer, u32_type));
+		chain->add_id(ssbo);
+		chain->add_id(builder.makeUintConstant(0));
+		chain->add_id(word_idx->id);
+		impl.add(chain);
+
+		auto *ld = impl.allocate(spv::OpLoad, u32_type);
+		ld->add_id(chain->id);
+		add_vkmm_access_qualifiers(impl, ld, vkmm);
+		impl.add(ld);
+		return ld->id;
+	}
+	if (meta.storage == spv::StorageClassPhysicalStorageBuffer)
+	{
+		spv::Id arr_ty = get_or_create_linalg_bda_array_type(impl, u32_type, 4);
+		auto *cast = impl.allocate(spv::OpBitcast,
+		                           builder.makePointer(spv::StorageClassPhysicalStorageBuffer, arr_ty));
+		cast->add_id(handle_id);
+		impl.add(cast);
+
+		auto *chain = impl.allocate(spv::OpAccessChain,
+		                            builder.makePointer(spv::StorageClassPhysicalStorageBuffer, u32_type));
+		chain->add_id(cast->id);
+		chain->add_id(word_idx->id);
+		impl.add(chain);
+
+		auto *ld = impl.allocate(spv::OpLoad, u32_type);
+		ld->add_id(chain->id);
+		ld->add_literal(spv::MemoryAccessAlignedMask);
+		ld->add_literal(4u);
+		add_vkmm_access_qualifiers(impl, ld, vkmm);
+		impl.add(ld);
+		return ld->id;
+	}
 	return 0;
 }
 
@@ -4708,6 +4780,53 @@ static spv::Id builder_load_linalg_raw_element(Converter::Impl &impl,
 	return 0;
 }
 
+/* SpvBuilder-mode 4-byte aligned u32 word loader for MatVec hardware dot loops. */
+static spv::Id builder_load_linalg_u32_word(Converter::Impl &impl,
+                                            bool is_ssbo,
+                                            spv::Id buf_id,
+                                            spv::Id byte_addr_id)
+{
+	auto &builder = impl.builder();
+	spv::Id u32_type = builder.makeUintType(32);
+	bool vkmm_non_private = (impl.execution_mode_meta.memory_model == spv::MemoryModelVulkan);
+
+	auto *word_idx = builder.addInstruction(u32_type, spv::OpShiftRightLogical);
+	word_idx->addIdOperand(byte_addr_id);
+	word_idx->addIdOperand(builder.makeUintConstant(2));
+
+	auto *chain = builder.addInstruction(
+	    builder.makePointer(is_ssbo ? spv::StorageClassStorageBuffer : spv::StorageClassPhysicalStorageBuffer,
+	                        u32_type),
+	    spv::OpAccessChain);
+	chain->addIdOperand(buf_id);
+	if (is_ssbo)
+		chain->addIdOperand(builder.makeUintConstant(0));
+	chain->addIdOperand(word_idx->getResultId());
+
+	auto *ld = builder.addInstruction(u32_type, spv::OpLoad);
+	ld->addIdOperand(chain->getResultId());
+	uint32_t mask = 0;
+	if (!is_ssbo)
+		mask |= spv::MemoryAccessAlignedMask;
+	if (vkmm_non_private)
+		mask |= spv::MemoryAccessNonPrivatePointerMask;
+	if (mask)
+	{
+		ld->addImmediateOperand(mask);
+		if (!is_ssbo)
+			ld->addImmediateOperand(4u);
+	}
+	return ld->getResultId();
+}
+
+enum class LinAlgMatVecDotMode
+{
+	Scalar,
+	Int8Dot4,
+	Float16Dot2F16,
+	Float16Dot2F32,
+};
+
 static bool emit_linalg_mat_vec_mul(Converter::Impl &impl, const llvm::CallInst *instruction, bool has_bias)
 {
 	const llvm::Value *mat_val = instruction->getOperand(1);
@@ -4730,30 +4849,191 @@ static bool emit_linalg_mat_vec_mul(Converter::Impl &impl, const llvm::CallInst 
 
 	auto *ret_vt = llvm::cast<llvm::VectorType>(instruction->getType());
 	const llvm::Type *out_elem_llvm = ret_vt->getVectorElementType();
+
+	bool mat_is_i8_u8 = (mat_comp == LinAlgComponentType::I8 || mat_comp == LinAlgComponentType::U8);
+	bool in_is_i8_u8 = (in_comp == LinAlgComponentType::I8 || in_comp == LinAlgComponentType::U8);
+	bool mat_is_f16 = (mat_comp == LinAlgComponentType::F16);
+	bool in_is_f16 = (in_comp == LinAlgComponentType::F16);
+
+	LinAlgMatVecDotMode dot_mode = LinAlgMatVecDotMode::Scalar;
 	LinAlgComponentType acc_comp;
-	if (out_elem_llvm->getTypeID() == llvm::Type::TypeID::DoubleTyID)
-		acc_comp = LinAlgComponentType::F64;
-	else if (out_elem_llvm->isFloatingPointTy())
-		acc_comp = LinAlgComponentType::F32;
-	else if (out_elem_llvm->getIntegerBitWidth() == 64)
-		acc_comp = out_signed ? LinAlgComponentType::I64 : LinAlgComponentType::U64;
-	else
+	if (impl.options.shader_i8_dot_enabled && mat_is_i8_u8 && in_is_i8_u8 &&
+	    !out_elem_llvm->isFloatingPointTy() && out_elem_llvm->getIntegerBitWidth() <= 32)
+	{
+		dot_mode = LinAlgMatVecDotMode::Int8Dot4;
 		acc_comp = out_signed ? LinAlgComponentType::I32 : LinAlgComponentType::U32;
+	}
+	else if (mat_is_f16 && in_is_f16 &&
+	         out_elem_llvm->getTypeID() == llvm::Type::TypeID::HalfTyID &&
+	         impl.options.mixed_dot_product_fp16_fp16_fp16)
+	{
+		dot_mode = LinAlgMatVecDotMode::Float16Dot2F16;
+		acc_comp = LinAlgComponentType::F16;
+	}
+	else if (mat_is_f16 && in_is_f16 &&
+	         (out_elem_llvm->getTypeID() == llvm::Type::TypeID::FloatTyID ||
+	          out_elem_llvm->getTypeID() == llvm::Type::TypeID::HalfTyID) &&
+	         impl.options.mixed_dot_product_fp16_fp16_fp32)
+	{
+		dot_mode = LinAlgMatVecDotMode::Float16Dot2F32;
+		acc_comp = LinAlgComponentType::F32;
+	}
+	else if (out_elem_llvm->getTypeID() == llvm::Type::TypeID::DoubleTyID)
+	{
+		acc_comp = LinAlgComponentType::F64;
+	}
+	else if (out_elem_llvm->isFloatingPointTy())
+	{
+		acc_comp = LinAlgComponentType::F32;
+	}
+	else if (out_elem_llvm->getIntegerBitWidth() == 64)
+	{
+		acc_comp = out_signed ? LinAlgComponentType::I64 : LinAlgComponentType::U64;
+	}
+	else
+	{
+		acc_comp = out_signed ? LinAlgComponentType::I32 : LinAlgComponentType::U32;
+	}
 
 	spv::Id acc_spv_type = get_linalg_scalar_type_id(impl, uint32_t(acc_comp));
 	if (!acc_spv_type)
 		return false;
 
-	Vector<spv::Id> in_raw;
-	if (!unpack_linalg_vector(impl, instruction->getOperand(3), in_comp, view.mat.cols, in_raw))
-		return false;
+	auto &builder = impl.builder();
+	spv::Id u32_type = builder.makeUintType(32);
+	spv::Id u8_type = builder.makeUintType(8);
+	spv::Id f16_type = (dot_mode == LinAlgMatVecDotMode::Float16Dot2F16 ||
+	                    dot_mode == LinAlgMatVecDotMode::Float16Dot2F32)
+	                       ? builder.makeFloatType(16)
+	                       : 0;
+	spv::Id f16x2_type = f16_type ? builder.makeVectorType(f16_type, 2) : 0;
 
-	Vector<spv::Id> in_acc(view.mat.cols);
-	for (uint32_t k = 0; k < view.mat.cols; k++)
+	if (dot_mode == LinAlgMatVecDotMode::Int8Dot4)
 	{
-		in_acc[k] = convert_linalg_scalar_comp(impl, in_raw[k], in_comp, acc_comp);
-		if (!in_acc[k])
+		builder.addExtension("SPV_KHR_integer_dot_product");
+		builder.addCapability(spv::CapabilityDotProductKHR);
+		builder.addCapability(spv::CapabilityDotProductInput4x8BitPackedKHR);
+	}
+	else if (dot_mode == LinAlgMatVecDotMode::Float16Dot2F16)
+	{
+		builder.addExtension("SPV_VALVE_mixed_float_dot_product");
+		builder.addCapability(spv::CapabilityDotProductFloat16AccFloat16VALVE);
+	}
+	else if (dot_mode == LinAlgMatVecDotMode::Float16Dot2F32)
+	{
+		builder.addExtension("SPV_VALVE_mixed_float_dot_product");
+		builder.addCapability(spv::CapabilityDotProductFloat16AccFloat32VALVE);
+	}
+
+	const llvm::Value *in_vec_val = instruction->getOperand(3);
+	Vector<spv::Id> in_acc;
+	Vector<spv::Id> in_packed_u32;
+	Vector<spv::Id> in_pairs_f16x2;
+
+	if (dot_mode == LinAlgMatVecDotMode::Int8Dot4)
+	{
+		uint32_t elems_per_lane = 0, logical_n = 0;
+		if (!resolve_linalg_vector_packing(in_vec_val->getType(), in_comp, view.mat.cols,
+		                                   &elems_per_lane, &logical_n))
 			return false;
+		uint32_t k4 = (view.mat.cols + 3u) / 4u;
+		in_packed_u32.resize(k4);
+
+		if (elems_per_lane == 4)
+		{
+			spv::Id vec_id = impl.get_id_for_value(in_vec_val);
+			for (uint32_t g = 0; g < k4; g++)
+			{
+				auto *ext = impl.allocate(spv::OpCompositeExtract, u32_type);
+				ext->add_id(vec_id);
+				ext->add_literal(g);
+				impl.add(ext);
+				spv::Id word = ext->id;
+				uint32_t rem = view.mat.cols - g * 4u;
+				if (rem < 4u)
+				{
+					uint32_t mask = (1u << (rem * 8u)) - 1u;
+					auto *masked = impl.allocate(spv::OpBitwiseAnd, u32_type);
+					masked->add_id(word);
+					masked->add_id(builder.makeUintConstant(mask));
+					impl.add(masked);
+					word = masked->id;
+				}
+				in_packed_u32[g] = word;
+			}
+		}
+		else
+		{
+			Vector<spv::Id> in_raw;
+			if (!unpack_linalg_vector(impl, in_vec_val, in_comp, view.mat.cols, in_raw))
+				return false;
+			for (uint32_t g = 0; g < k4; g++)
+			{
+				spv::Id word = builder.makeUintConstant(0);
+				for (uint32_t j = 0; j < 4u && (g * 4u + j) < view.mat.cols; j++)
+				{
+					spv::Id b = in_raw[g * 4u + j];
+					if (in_comp == LinAlgComponentType::I8)
+					{
+						auto *bc = impl.allocate(spv::OpBitcast, u8_type);
+						bc->add_id(b);
+						impl.add(bc);
+						b = bc->id;
+					}
+					auto *widen = impl.allocate(spv::OpUConvert, u32_type);
+					widen->add_id(b);
+					impl.add(widen);
+
+					auto *ins = impl.allocate(spv::OpBitFieldInsert, u32_type);
+					ins->add_id(word);
+					ins->add_id(widen->id);
+					ins->add_id(builder.makeUintConstant(j * 8u));
+					ins->add_id(builder.makeUintConstant(8u));
+					impl.add(ins);
+					word = ins->id;
+				}
+				in_packed_u32[g] = word;
+			}
+		}
+	}
+	else if (dot_mode == LinAlgMatVecDotMode::Float16Dot2F16 ||
+	         dot_mode == LinAlgMatVecDotMode::Float16Dot2F32)
+	{
+		Vector<spv::Id> in_raw;
+		if (!unpack_linalg_vector(impl, in_vec_val, in_comp, view.mat.cols, in_raw))
+			return false;
+		uint32_t k2 = (view.mat.cols + 1u) / 2u;
+		in_pairs_f16x2.resize(k2);
+		in_packed_u32.resize(k2);
+		spv::Id zero_f16 = builder.makeNullConstant(f16_type);
+		for (uint32_t g = 0; g < k2; g++)
+		{
+			spv::Id lo = in_raw[g * 2u];
+			spv::Id hi = (g * 2u + 1u < view.mat.cols) ? in_raw[g * 2u + 1u] : zero_f16;
+			auto *pair = impl.allocate(spv::OpCompositeConstruct, f16x2_type);
+			pair->add_id(lo);
+			pair->add_id(hi);
+			impl.add(pair);
+			in_pairs_f16x2[g] = pair->id;
+
+			auto *bc = impl.allocate(spv::OpBitcast, u32_type);
+			bc->add_id(pair->id);
+			impl.add(bc);
+			in_packed_u32[g] = bc->id;
+		}
+	}
+	else
+	{
+		Vector<spv::Id> in_raw;
+		if (!unpack_linalg_vector(impl, in_vec_val, in_comp, view.mat.cols, in_raw))
+			return false;
+		in_acc.resize(view.mat.cols);
+		for (uint32_t k = 0; k < view.mat.cols; k++)
+		{
+			in_acc[k] = convert_linalg_scalar_comp(impl, in_raw[k], in_comp, acc_comp);
+			if (!in_acc[k])
+				return false;
+		}
 	}
 
 	Vector<spv::Id> bias_acc;
@@ -4783,80 +5063,231 @@ static bool emit_linalg_mat_vec_mul(Converter::Impl &impl, const llvm::CallInst 
 		return false;
 	const auto &meta = meta_itr->second;
 
-	auto &builder = impl.builder();
-	spv::Id u32_type = builder.makeUintType(32);
 	uint32_t mat_elem_bytes = linalg_component_byte_size(mat_comp);
 	bool is_col_major = (view.layout == LinAlgMatrixLayout::ColMajor ||
 	                     view.layout == LinAlgMatrixLayout::MulOptimalTranspose);
 	bool acc_is_float = linalg_component_is_float(acc_comp);
 	spv::Op mul_op = acc_is_float ? spv::OpFMul : spv::OpIMul;
 	spv::Op add_op = acc_is_float ? spv::OpFAdd : spv::OpIAdd;
+	bool mat_is_signed8 = (mat_comp == LinAlgComponentType::I8);
+	bool in_is_signed8 = (in_comp == LinAlgComponentType::I8);
+	spv::Op idot_op = (mat_is_signed8 && in_is_signed8)
+	                      ? spv::OpSDotKHR
+	                      : ((!mat_is_signed8 && !in_is_signed8) ? spv::OpUDotKHR : spv::OpSUDotKHR);
+	bool idot_swap_operands = (!mat_is_signed8 && in_is_signed8);
+	spv::Op fdot_op = (dot_mode == LinAlgMatVecDotMode::Float16Dot2F16)
+	                      ? spv::OpFDot2MixAcc16VALVE
+	                      : spv::OpFDot2MixAcc32VALVE;
 
 	spv::Id ret_vec_spv_ty = impl.get_type_id(instruction->getType());
 	if (!ret_vec_spv_ty)
 		return false;
 
+	auto emit_unrolled_addr = [&](uint32_t r, uint32_t k) -> spv::Id {
+		uint32_t major = is_col_major ? k : r;
+		uint32_t minor = is_col_major ? r : k;
+		spv::Id byte_addr = view.byte_offset_id;
+		if (major != 0)
+		{
+			auto *m_off = impl.allocate(spv::OpIMul, u32_type);
+			m_off->add_id(builder.makeUintConstant(major));
+			m_off->add_id(view.byte_stride_id);
+			impl.add(m_off);
+
+			auto *a0 = impl.allocate(spv::OpIAdd, u32_type);
+			a0->add_id(byte_addr);
+			a0->add_id(m_off->id);
+			impl.add(a0);
+			byte_addr = a0->id;
+		}
+		if (minor != 0)
+		{
+			auto *a1 = impl.allocate(spv::OpIAdd, u32_type);
+			a1->add_id(byte_addr);
+			a1->add_id(builder.makeUintConstant(minor * mat_elem_bytes));
+			impl.add(a1);
+			byte_addr = a1->id;
+		}
+		return byte_addr;
+	};
+
 	/* Small matrices (M * K <= 64): clean unrolled dot products. */
 	if (uint64_t(view.mat.rows) * uint64_t(view.mat.cols) <= 64)
 	{
 		Vector<spv::Id> out_scalars(view.mat.rows);
-		for (uint32_t r = 0; r < view.mat.rows; r++)
+
+		if (dot_mode == LinAlgMatVecDotMode::Int8Dot4)
 		{
-			spv::Id sum = has_bias ? bias_acc[r] : builder.makeNullConstant(acc_spv_type);
-			for (uint32_t k = 0; k < view.mat.cols; k++)
+			uint32_t k4 = (view.mat.cols + 3u) / 4u;
+			for (uint32_t r = 0; r < view.mat.rows; r++)
 			{
-				uint32_t major = is_col_major ? k : r;
-				uint32_t minor = is_col_major ? r : k;
-
-				spv::Id byte_addr = view.byte_offset_id;
-				if (major != 0)
+				spv::Id sum_u32 = builder.makeUintConstant(0);
+				if (has_bias)
 				{
-					auto *m_off = impl.allocate(spv::OpIMul, u32_type);
-					m_off->add_id(builder.makeUintConstant(major));
-					m_off->add_id(view.byte_stride_id);
-					impl.add(m_off);
-
-					auto *a0 = impl.allocate(spv::OpIAdd, u32_type);
-					a0->add_id(byte_addr);
-					a0->add_id(m_off->id);
-					impl.add(a0);
-					byte_addr = a0->id;
-				}
-				if (minor != 0)
-				{
-					auto *a1 = impl.allocate(spv::OpIAdd, u32_type);
-					a1->add_id(byte_addr);
-					a1->add_id(builder.makeUintConstant(minor * mat_elem_bytes));
-					impl.add(a1);
-					byte_addr = a1->id;
+					sum_u32 = bias_acc[r];
+					if (acc_spv_type != u32_type)
+					{
+						auto *bc = impl.allocate(spv::OpBitcast, u32_type);
+						bc->add_id(sum_u32);
+						impl.add(bc);
+						sum_u32 = bc->id;
+					}
 				}
 
-				spv::Id m_raw = load_linalg_raw_element(impl, meta, handle_id, byte_addr, mat_comp);
-				if (!m_raw)
-					return false;
-				spv::Id m_val = convert_linalg_scalar_comp(impl, m_raw, mat_comp, acc_comp);
-				if (!m_val)
-					return false;
-
-				auto *prod = impl.allocate(mul_op, acc_spv_type);
-				prod->add_id(m_val);
-				prod->add_id(in_acc[k]);
-				impl.add(prod);
-
-				if (k == 0 && !has_bias)
+				for (uint32_t g = 0; g < k4; g++)
 				{
-					sum = prod->id;
+					uint32_t k0 = g * 4u;
+					uint32_t count = (view.mat.cols - k0 < 4u) ? (view.mat.cols - k0) : 4u;
+					spv::Id mat_word = 0;
+					if (count == 4u && !is_col_major && view.stride_aligned4)
+					{
+						mat_word = load_linalg_u32_word(impl, meta, handle_id, emit_unrolled_addr(r, k0));
+						if (!mat_word)
+							return false;
+					}
+					else
+					{
+						mat_word = builder.makeUintConstant(0);
+						for (uint32_t j = 0; j < count; j++)
+						{
+							spv::Id b = load_linalg_raw_element(
+							    impl, meta, handle_id, emit_unrolled_addr(r, k0 + j), LinAlgComponentType::U8);
+							if (!b)
+								return false;
+							auto *widen = impl.allocate(spv::OpUConvert, u32_type);
+							widen->add_id(b);
+							impl.add(widen);
+
+							auto *ins = impl.allocate(spv::OpBitFieldInsert, u32_type);
+							ins->add_id(mat_word);
+							ins->add_id(widen->id);
+							ins->add_id(builder.makeUintConstant(j * 8u));
+							ins->add_id(builder.makeUintConstant(8u));
+							impl.add(ins);
+							mat_word = ins->id;
+						}
+					}
+
+					auto *dot = impl.allocate(idot_op, u32_type);
+					dot->add_id(idot_swap_operands ? in_packed_u32[g] : mat_word);
+					dot->add_id(idot_swap_operands ? mat_word : in_packed_u32[g]);
+					dot->add_literal(spv::PackedVectorFormatPackedVectorFormat4x8BitKHR);
+					impl.add(dot);
+
+					if (g == 0 && !has_bias)
+					{
+						sum_u32 = dot->id;
+					}
+					else
+					{
+						auto *acc = impl.allocate(spv::OpIAdd, u32_type);
+						acc->add_id(sum_u32);
+						acc->add_id(dot->id);
+						impl.add(acc);
+						sum_u32 = acc->id;
+					}
+				}
+
+				if (acc_spv_type != u32_type)
+				{
+					auto *bc = impl.allocate(spv::OpBitcast, acc_spv_type);
+					bc->add_id(sum_u32);
+					impl.add(bc);
+					out_scalars[r] = bc->id;
 				}
 				else
 				{
-					auto *acc = impl.allocate(add_op, acc_spv_type);
-					acc->add_id(sum);
-					acc->add_id(prod->id);
-					impl.add(acc);
-					sum = acc->id;
+					out_scalars[r] = sum_u32;
 				}
 			}
-			out_scalars[r] = sum;
+		}
+		else if (dot_mode == LinAlgMatVecDotMode::Float16Dot2F16 ||
+		         dot_mode == LinAlgMatVecDotMode::Float16Dot2F32)
+		{
+			uint32_t k2 = (view.mat.cols + 1u) / 2u;
+			spv::Id zero_f16 = builder.makeNullConstant(f16_type);
+			for (uint32_t r = 0; r < view.mat.rows; r++)
+			{
+				spv::Id sum = has_bias ? bias_acc[r] : builder.makeNullConstant(acc_spv_type);
+				for (uint32_t g = 0; g < k2; g++)
+				{
+					uint32_t k0 = g * 2u;
+					bool has_hi = (k0 + 1u < view.mat.cols);
+					spv::Id mat_pair = 0;
+					if (has_hi && !is_col_major && view.stride_aligned4)
+					{
+						spv::Id w = load_linalg_u32_word(impl, meta, handle_id, emit_unrolled_addr(r, k0));
+						if (!w)
+							return false;
+						auto *bc = impl.allocate(spv::OpBitcast, f16x2_type);
+						bc->add_id(w);
+						impl.add(bc);
+						mat_pair = bc->id;
+					}
+					else
+					{
+						spv::Id m0 = load_linalg_raw_element(impl, meta, handle_id, emit_unrolled_addr(r, k0), mat_comp);
+						if (!m0)
+							return false;
+						spv::Id m1 = zero_f16;
+						if (has_hi)
+						{
+							m1 = load_linalg_raw_element(impl, meta, handle_id, emit_unrolled_addr(r, k0 + 1u), mat_comp);
+							if (!m1)
+								return false;
+						}
+						auto *pair = impl.allocate(spv::OpCompositeConstruct, f16x2_type);
+						pair->add_id(m0);
+						pair->add_id(m1);
+						impl.add(pair);
+						mat_pair = pair->id;
+					}
+
+					auto *dot = impl.allocate(fdot_op, acc_spv_type);
+					dot->add_id(mat_pair);
+					dot->add_id(in_pairs_f16x2[g]);
+					dot->add_id(sum);
+					impl.add(dot);
+					sum = dot->id;
+				}
+				out_scalars[r] = sum;
+			}
+		}
+		else
+		{
+			for (uint32_t r = 0; r < view.mat.rows; r++)
+			{
+				spv::Id sum = has_bias ? bias_acc[r] : builder.makeNullConstant(acc_spv_type);
+				for (uint32_t k = 0; k < view.mat.cols; k++)
+				{
+					spv::Id byte_addr = emit_unrolled_addr(r, k);
+					spv::Id m_raw = load_linalg_raw_element(impl, meta, handle_id, byte_addr, mat_comp);
+					if (!m_raw)
+						return false;
+					spv::Id m_val = convert_linalg_scalar_comp(impl, m_raw, mat_comp, acc_comp);
+					if (!m_val)
+						return false;
+
+					auto *prod = impl.allocate(mul_op, acc_spv_type);
+					prod->add_id(m_val);
+					prod->add_id(in_acc[k]);
+					impl.add(prod);
+
+					if (k == 0 && !has_bias)
+					{
+						sum = prod->id;
+					}
+					else
+					{
+						auto *acc = impl.allocate(add_op, acc_spv_type);
+						acc->add_id(sum);
+						acc->add_id(prod->id);
+						impl.add(acc);
+						sum = acc->id;
+					}
+				}
+				out_scalars[r] = sum;
+			}
 		}
 
 		auto *ctor = impl.allocate(spv::OpCompositeConstruct, instruction, ret_vec_spv_ty);
@@ -4872,9 +5303,11 @@ static bool emit_linalg_mat_vec_mul(Converter::Impl &impl, const llvm::CallInst 
 	}
 
 	/* Large matrices (M * K > 64): compact 2D structured loop helper function to avoid code blowup. */
-	RawWidth load_raw_width = (mat_elem_bytes == 1) ? RawWidth::B8 : RawWidth::B32;
-	spv::Id load_raw_spv_ty = (mat_elem_bytes == 1) ? builder.makeUintType(8) : u32_type;
-	uint32_t load_raw_bytes = (mat_elem_bytes == 1) ? 1u : 4u;
+	bool use_u32_dot4_row_load = (dot_mode == LinAlgMatVecDotMode::Int8Dot4 &&
+	                              !is_col_major && view.stride_aligned4 && (view.mat.cols % 4u) == 0u);
+	RawWidth load_raw_width = (mat_elem_bytes == 1 && !use_u32_dot4_row_load) ? RawWidth::B8 : RawWidth::B32;
+	spv::Id load_raw_spv_ty = (load_raw_width == RawWidth::B8) ? u8_type : u32_type;
+	uint32_t load_raw_bytes = (load_raw_width == RawWidth::B8) ? 1u : 4u;
 
 	LinAlgHelperBufferBinding buf = {};
 	if (!prepare_linalg_helper_buffer(impl, view.handle_val, meta, handle_id,
@@ -4882,27 +5315,50 @@ static bool emit_linalg_mat_vec_mul(Converter::Impl &impl, const llvm::CallInst 
 	                                  load_raw_spv_ty, load_raw_bytes, &buf))
 		return false;
 
-	spv::Id in_acc_vec_type = builder.makeVectorType(acc_spv_type, int(view.mat.cols));
-	spv::Id out_acc_vec_type = builder.makeVectorType(acc_spv_type, int(view.mat.rows));
+	bool is_packed_dot = (dot_mode != LinAlgMatVecDotMode::Scalar);
+	uint32_t in_param_count = is_packed_dot ? uint32_t(in_packed_u32.size()) : view.mat.cols;
+	spv::Id in_param_elem_type = is_packed_dot ? u32_type : acc_spv_type;
+	spv::Id in_param_type = (in_param_count == 1u)
+	                            ? in_param_elem_type
+	                            : builder.makeVectorType(in_param_elem_type, int(in_param_count));
+	spv::Id out_acc_vec_type = (view.mat.rows == 1u)
+	                               ? acc_spv_type
+	                               : builder.makeVectorType(acc_spv_type, int(view.mat.rows));
 
-	auto *in_vec_ctor = impl.allocate(spv::OpCompositeConstruct, in_acc_vec_type);
-	for (uint32_t k = 0; k < view.mat.cols; k++)
-		in_vec_ctor->add_id(in_acc[k]);
-	impl.add(in_vec_ctor);
+	spv::Id in_param_arg_id = 0;
+	if (in_param_count == 1u)
+	{
+		in_param_arg_id = is_packed_dot ? in_packed_u32[0] : in_acc[0];
+	}
+	else
+	{
+		auto *in_vec_ctor = impl.allocate(spv::OpCompositeConstruct, in_param_type);
+		for (uint32_t i = 0; i < in_param_count; i++)
+			in_vec_ctor->add_id(is_packed_dot ? in_packed_u32[i] : in_acc[i]);
+		impl.add(in_vec_ctor);
+		in_param_arg_id = in_vec_ctor->id;
+	}
 
 	spv::Id bias_vec_id = 0;
 	if (has_bias)
 	{
-		auto *bias_ctor = impl.allocate(spv::OpCompositeConstruct, out_acc_vec_type);
-		for (uint32_t r = 0; r < view.mat.rows; r++)
-			bias_ctor->add_id(bias_acc[r]);
-		impl.add(bias_ctor);
-		bias_vec_id = bias_ctor->id;
+		if (view.mat.rows == 1u)
+		{
+			bias_vec_id = bias_acc[0];
+		}
+		else
+		{
+			auto *bias_ctor = impl.allocate(spv::OpCompositeConstruct, out_acc_vec_type);
+			for (uint32_t r = 0; r < view.mat.rows; r++)
+				bias_ctor->add_id(bias_acc[r]);
+			impl.add(bias_ctor);
+			bias_vec_id = bias_ctor->id;
+		}
 	}
 
 	auto *saved_build_point = builder.getBuildPoint();
 	spv::Id bool_type = builder.makeBoolType();
-	Vector<spv::Id> param_types = { in_acc_vec_type, u32_type, u32_type };
+	Vector<spv::Id> param_types = { in_param_type, u32_type, u32_type };
 	if (has_bias)
 		param_types.push_back(out_acc_vec_type);
 	if (buf.param_type_id)
@@ -4920,50 +5376,17 @@ static bool emit_linalg_mat_vec_mul(Converter::Impl &impl, const llvm::CallInst 
 	spv::Id p_buf = buf.param_type_id ? func->getParamId(next_param++) : buf.global_var_id;
 
 	spv::Id out_var = impl.spirv_module.create_variable(spv::StorageClassFunction, out_acc_vec_type, "mv_out");
+	spv::Id loop_acc_type = (dot_mode == LinAlgMatVecDotMode::Int8Dot4) ? u32_type : acc_spv_type;
 
-	auto *r_hdr = func->newBlock(builder.getUniqueId());
-	auto *r_body = func->newBlock(builder.getUniqueId());
-	auto *k_hdr = func->newBlock(builder.getUniqueId());
-	auto *k_body = func->newBlock(builder.getUniqueId());
-	auto *k_cont = func->newBlock(builder.getUniqueId());
-	auto *k_merge = func->newBlock(builder.getUniqueId());
-	auto *r_cont = func->newBlock(builder.getUniqueId());
-	auto *r_merge = func->newBlock(builder.getUniqueId());
+	uint32_t chunk_elems = (dot_mode == LinAlgMatVecDotMode::Int8Dot4)
+	                           ? 4u
+	                           : ((dot_mode == LinAlgMatVecDotMode::Scalar) ? 1u : 2u);
+	uint32_t full_chunks = view.mat.cols / chunk_elems;
+	uint32_t tail_elems = view.mat.cols % chunk_elems;
 
-	builder.createBranch(r_hdr);
-	builder.setBuildPoint(r_hdr);
-	auto *phi_r = builder.addInstruction(u32_type, spv::OpPhi);
-	auto *r_cond = builder.addInstruction(bool_type, spv::OpULessThan);
-	r_cond->addIdOperand(phi_r->getResultId());
-	r_cond->addIdOperand(builder.makeUintConstant(view.mat.rows));
-	builder.createLoopMerge(r_merge, r_cont, 0);
-	builder.createConditionalBranch(r_cond->getResultId(), r_body, r_merge);
-
-	builder.setBuildPoint(r_body);
-	spv::Id init_acc = builder.makeNullConstant(acc_spv_type);
-	if (has_bias)
-	{
-		auto *b_r = builder.addInstruction(acc_spv_type, spv::OpVectorExtractDynamic);
-		b_r->addIdOperand(p_bias_vec);
-		b_r->addIdOperand(phi_r->getResultId());
-		init_acc = b_r->getResultId();
-	}
-	builder.createBranch(k_hdr);
-
-	builder.setBuildPoint(k_hdr);
-	auto *phi_k = builder.addInstruction(u32_type, spv::OpPhi);
-	auto *phi_acc = builder.addInstruction(acc_spv_type, spv::OpPhi);
-	auto *k_cond = builder.addInstruction(bool_type, spv::OpULessThan);
-	k_cond->addIdOperand(phi_k->getResultId());
-	k_cond->addIdOperand(builder.makeUintConstant(view.mat.cols));
-	builder.createLoopMerge(k_merge, k_cont, 0);
-	builder.createConditionalBranch(k_cond->getResultId(), k_body, k_merge);
-
-	builder.setBuildPoint(k_body);
-	spv::Id next_acc_id = 0;
-	{
-		spv::Id major_idx = is_col_major ? phi_k->getResultId() : phi_r->getResultId();
-		spv::Id minor_idx = is_col_major ? phi_r->getResultId() : phi_k->getResultId();
+	auto emit_builder_addr = [&](spv::Id r_id, spv::Id k_id) -> spv::Id {
+		spv::Id major_idx = is_col_major ? k_id : r_id;
+		spv::Id minor_idx = is_col_major ? r_id : k_id;
 
 		auto *major_bytes = builder.addInstruction(u32_type, spv::OpIMul);
 		major_bytes->addIdOperand(major_idx);
@@ -4980,60 +5403,339 @@ static bool emit_linalg_mat_vec_mul(Converter::Impl &impl, const llvm::CallInst 
 		auto *byte_addr = builder.addInstruction(u32_type, spv::OpIAdd);
 		byte_addr->addIdOperand(addr0->getResultId());
 		byte_addr->addIdOperand(minor_bytes->getResultId());
+		return byte_addr->getResultId();
+	};
 
-		spv::Id m_raw = builder_load_linalg_raw_element(impl, buf.is_ssbo, p_buf, byte_addr->getResultId(), mat_comp);
-		if (!m_raw)
-		{
-			builder.setBuildPoint(saved_build_point);
-			return false;
-		}
-		spv::Id m_val = builder_convert_linalg_scalar_comp(impl, m_raw, mat_comp, acc_comp);
-		if (!m_val)
-		{
-			builder.setBuildPoint(saved_build_point);
-			return false;
-		}
-
-		auto *in_k = builder.addInstruction(acc_spv_type, spv::OpVectorExtractDynamic);
-		in_k->addIdOperand(p_in_vec);
-		in_k->addIdOperand(phi_k->getResultId());
-
-		auto *prod = builder.addInstruction(acc_spv_type, mul_op);
-		prod->addIdOperand(m_val);
-		prod->addIdOperand(in_k->getResultId());
-
-		auto *sum = builder.addInstruction(acc_spv_type, add_op);
-		sum->addIdOperand(phi_acc->getResultId());
-		sum->addIdOperand(prod->getResultId());
-		next_acc_id = sum->getResultId();
-	}
-	builder.createBranch(k_cont);
-
-	builder.setBuildPoint(k_cont);
-	auto *k_next = builder.addInstruction(u32_type, spv::OpIAdd);
-	k_next->addIdOperand(phi_k->getResultId());
-	k_next->addIdOperand(builder.makeUintConstant(1));
-	builder.createBranch(k_hdr);
-
-	phi_k->addIdOperand(builder.makeUintConstant(0));
-	phi_k->addIdOperand(r_body->getId());
-	phi_k->addIdOperand(k_next->getResultId());
-	phi_k->addIdOperand(k_cont->getId());
-
-	phi_acc->addIdOperand(init_acc);
-	phi_acc->addIdOperand(r_body->getId());
-	phi_acc->addIdOperand(next_acc_id);
-	phi_acc->addIdOperand(k_cont->getId());
-
-	builder.setBuildPoint(k_merge);
+	auto *r_hdr = func->newBlock(builder.getUniqueId());
+	auto *r_body = func->newBlock(builder.getUniqueId());
+	spv::Block *k_hdr = nullptr;
+	spv::Block *k_body = nullptr;
+	spv::Block *k_cont = nullptr;
+	spv::Block *k_merge = nullptr;
+	if (full_chunks > 0)
 	{
-		auto *out_ptr = builder.addInstruction(
-		    builder.makePointer(spv::StorageClassFunction, acc_spv_type), spv::OpInBoundsAccessChain);
-		out_ptr->addIdOperand(out_var);
-		out_ptr->addIdOperand(phi_r->getResultId());
-		auto *st = builder.addInstruction(spv::OpStore);
-		st->addIdOperand(out_ptr->getResultId());
-		st->addIdOperand(phi_acc->getResultId());
+		k_hdr = func->newBlock(builder.getUniqueId());
+		k_body = func->newBlock(builder.getUniqueId());
+		k_cont = func->newBlock(builder.getUniqueId());
+		k_merge = func->newBlock(builder.getUniqueId());
+	}
+	auto *r_cont = func->newBlock(builder.getUniqueId());
+	auto *r_merge = func->newBlock(builder.getUniqueId());
+
+	builder.createBranch(r_hdr);
+	builder.setBuildPoint(r_hdr);
+	auto *phi_r = builder.addInstruction(u32_type, spv::OpPhi);
+	auto *r_cond = builder.addInstruction(bool_type, spv::OpULessThan);
+	r_cond->addIdOperand(phi_r->getResultId());
+	r_cond->addIdOperand(builder.makeUintConstant(view.mat.rows));
+	builder.createLoopMerge(r_merge, r_cont, 0);
+	builder.createConditionalBranch(r_cond->getResultId(), r_body, r_merge);
+
+	builder.setBuildPoint(r_body);
+	spv::Id init_acc = builder.makeNullConstant(loop_acc_type);
+	if (has_bias)
+	{
+		spv::Id b_val = p_bias_vec;
+		if (view.mat.rows > 1u)
+		{
+			auto *b_r = builder.addInstruction(acc_spv_type, spv::OpVectorExtractDynamic);
+			b_r->addIdOperand(p_bias_vec);
+			b_r->addIdOperand(phi_r->getResultId());
+			b_val = b_r->getResultId();
+		}
+		if (loop_acc_type != acc_spv_type)
+		{
+			auto *bc = builder.addInstruction(loop_acc_type, spv::OpBitcast);
+			bc->addIdOperand(b_val);
+			b_val = bc->getResultId();
+		}
+		init_acc = b_val;
+	}
+
+	spv::Id row_acc_id = init_acc;
+	if (full_chunks > 0)
+	{
+		builder.createBranch(k_hdr);
+		builder.setBuildPoint(k_hdr);
+		auto *phi_g = builder.addInstruction(u32_type, spv::OpPhi);
+		auto *phi_acc = builder.addInstruction(loop_acc_type, spv::OpPhi);
+		auto *k_cond = builder.addInstruction(bool_type, spv::OpULessThan);
+		k_cond->addIdOperand(phi_g->getResultId());
+		k_cond->addIdOperand(builder.makeUintConstant(full_chunks));
+		builder.createLoopMerge(k_merge, k_cont, 0);
+		builder.createConditionalBranch(k_cond->getResultId(), k_body, k_merge);
+
+		builder.setBuildPoint(k_body);
+		spv::Id next_acc_id = 0;
+
+		if (dot_mode == LinAlgMatVecDotMode::Int8Dot4)
+		{
+			auto *k0 = builder.addInstruction(u32_type, spv::OpShiftLeftLogical);
+			k0->addIdOperand(phi_g->getResultId());
+			k0->addIdOperand(builder.makeUintConstant(2));
+
+			spv::Id mat_word = 0;
+			if (use_u32_dot4_row_load)
+			{
+				spv::Id byte_addr = emit_builder_addr(phi_r->getResultId(), k0->getResultId());
+				mat_word = builder_load_linalg_u32_word(impl, buf.is_ssbo, p_buf, byte_addr);
+			}
+			else
+			{
+				mat_word = builder.makeUintConstant(0);
+				for (uint32_t j = 0; j < 4u; j++)
+				{
+					spv::Id kj = k0->getResultId();
+					if (j != 0)
+					{
+						auto *add_j = builder.addInstruction(u32_type, spv::OpIAdd);
+						add_j->addIdOperand(k0->getResultId());
+						add_j->addIdOperand(builder.makeUintConstant(j));
+						kj = add_j->getResultId();
+					}
+					spv::Id b = builder_load_linalg_raw_element(
+					    impl, buf.is_ssbo, p_buf, emit_builder_addr(phi_r->getResultId(), kj),
+					    LinAlgComponentType::U8);
+					if (!b)
+					{
+						builder.setBuildPoint(saved_build_point);
+						return false;
+					}
+					auto *widen = builder.addInstruction(u32_type, spv::OpUConvert);
+					widen->addIdOperand(b);
+					auto *ins = builder.addInstruction(u32_type, spv::OpBitFieldInsert);
+					ins->addIdOperand(mat_word);
+					ins->addIdOperand(widen->getResultId());
+					ins->addIdOperand(builder.makeUintConstant(j * 8u));
+					ins->addIdOperand(builder.makeUintConstant(8u));
+					mat_word = ins->getResultId();
+				}
+			}
+
+			spv::Id in_word = p_in_vec;
+			if (in_param_count > 1u)
+			{
+				auto *ext = builder.addInstruction(u32_type, spv::OpVectorExtractDynamic);
+				ext->addIdOperand(p_in_vec);
+				ext->addIdOperand(phi_g->getResultId());
+				in_word = ext->getResultId();
+			}
+
+			auto *dot = builder.addInstruction(u32_type, idot_op);
+			dot->addIdOperand(idot_swap_operands ? in_word : mat_word);
+			dot->addIdOperand(idot_swap_operands ? mat_word : in_word);
+			dot->addImmediateOperand(spv::PackedVectorFormatPackedVectorFormat4x8BitKHR);
+
+			auto *sum = builder.addInstruction(u32_type, spv::OpIAdd);
+			sum->addIdOperand(phi_acc->getResultId());
+			sum->addIdOperand(dot->getResultId());
+			next_acc_id = sum->getResultId();
+		}
+		else if (dot_mode == LinAlgMatVecDotMode::Float16Dot2F16 ||
+		         dot_mode == LinAlgMatVecDotMode::Float16Dot2F32)
+		{
+			auto *k0 = builder.addInstruction(u32_type, spv::OpShiftLeftLogical);
+			k0->addIdOperand(phi_g->getResultId());
+			k0->addIdOperand(builder.makeUintConstant(1));
+
+			spv::Id mat_pair = 0;
+			if (!is_col_major && view.stride_aligned4)
+			{
+				spv::Id w = builder_load_linalg_u32_word(
+				    impl, buf.is_ssbo, p_buf, emit_builder_addr(phi_r->getResultId(), k0->getResultId()));
+				auto *bc = builder.addInstruction(f16x2_type, spv::OpBitcast);
+				bc->addIdOperand(w);
+				mat_pair = bc->getResultId();
+			}
+			else
+			{
+				spv::Id m0 = builder_load_linalg_raw_element(
+				    impl, buf.is_ssbo, p_buf, emit_builder_addr(phi_r->getResultId(), k0->getResultId()), mat_comp);
+				auto *k1 = builder.addInstruction(u32_type, spv::OpIAdd);
+				k1->addIdOperand(k0->getResultId());
+				k1->addIdOperand(builder.makeUintConstant(1));
+				spv::Id m1 = builder_load_linalg_raw_element(
+				    impl, buf.is_ssbo, p_buf, emit_builder_addr(phi_r->getResultId(), k1->getResultId()), mat_comp);
+				if (!m0 || !m1)
+				{
+					builder.setBuildPoint(saved_build_point);
+					return false;
+				}
+				auto *pair = builder.addInstruction(f16x2_type, spv::OpCompositeConstruct);
+				pair->addIdOperand(m0);
+				pair->addIdOperand(m1);
+				mat_pair = pair->getResultId();
+			}
+
+			spv::Id in_u32 = p_in_vec;
+			if (in_param_count > 1u)
+			{
+				auto *ext = builder.addInstruction(u32_type, spv::OpVectorExtractDynamic);
+				ext->addIdOperand(p_in_vec);
+				ext->addIdOperand(phi_g->getResultId());
+				in_u32 = ext->getResultId();
+			}
+			auto *in_pair = builder.addInstruction(f16x2_type, spv::OpBitcast);
+			in_pair->addIdOperand(in_u32);
+
+			auto *dot = builder.addInstruction(acc_spv_type, fdot_op);
+			dot->addIdOperand(mat_pair);
+			dot->addIdOperand(in_pair->getResultId());
+			dot->addIdOperand(phi_acc->getResultId());
+			next_acc_id = dot->getResultId();
+		}
+		else
+		{
+			spv::Id byte_addr = emit_builder_addr(phi_r->getResultId(), phi_g->getResultId());
+			spv::Id m_raw = builder_load_linalg_raw_element(impl, buf.is_ssbo, p_buf, byte_addr, mat_comp);
+			if (!m_raw)
+			{
+				builder.setBuildPoint(saved_build_point);
+				return false;
+			}
+			spv::Id m_val = builder_convert_linalg_scalar_comp(impl, m_raw, mat_comp, acc_comp);
+			if (!m_val)
+			{
+				builder.setBuildPoint(saved_build_point);
+				return false;
+			}
+
+			spv::Id in_k = p_in_vec;
+			if (in_param_count > 1u)
+			{
+				auto *ext = builder.addInstruction(acc_spv_type, spv::OpVectorExtractDynamic);
+				ext->addIdOperand(p_in_vec);
+				ext->addIdOperand(phi_g->getResultId());
+				in_k = ext->getResultId();
+			}
+
+			auto *prod = builder.addInstruction(acc_spv_type, mul_op);
+			prod->addIdOperand(m_val);
+			prod->addIdOperand(in_k);
+
+			auto *sum = builder.addInstruction(acc_spv_type, add_op);
+			sum->addIdOperand(phi_acc->getResultId());
+			sum->addIdOperand(prod->getResultId());
+			next_acc_id = sum->getResultId();
+		}
+		builder.createBranch(k_cont);
+
+		builder.setBuildPoint(k_cont);
+		auto *g_next = builder.addInstruction(u32_type, spv::OpIAdd);
+		g_next->addIdOperand(phi_g->getResultId());
+		g_next->addIdOperand(builder.makeUintConstant(1));
+		builder.createBranch(k_hdr);
+
+		phi_g->addIdOperand(builder.makeUintConstant(0));
+		phi_g->addIdOperand(r_body->getId());
+		phi_g->addIdOperand(g_next->getResultId());
+		phi_g->addIdOperand(k_cont->getId());
+
+		phi_acc->addIdOperand(init_acc);
+		phi_acc->addIdOperand(r_body->getId());
+		phi_acc->addIdOperand(next_acc_id);
+		phi_acc->addIdOperand(k_cont->getId());
+
+		builder.setBuildPoint(k_merge);
+		row_acc_id = phi_acc->getResultId();
+	}
+
+	if (tail_elems > 0)
+	{
+		uint32_t k_tail_base = full_chunks * chunk_elems;
+		spv::Id in_tail_u32 = p_in_vec;
+		if (in_param_count > 1u)
+		{
+			auto *ext = builder.addInstruction(u32_type, spv::OpCompositeExtract);
+			ext->addIdOperand(p_in_vec);
+			ext->addImmediateOperand(full_chunks);
+			in_tail_u32 = ext->getResultId();
+		}
+
+		if (dot_mode == LinAlgMatVecDotMode::Int8Dot4)
+		{
+			spv::Id mat_word = builder.makeUintConstant(0);
+			for (uint32_t j = 0; j < tail_elems; j++)
+			{
+				spv::Id b = builder_load_linalg_raw_element(
+				    impl, buf.is_ssbo, p_buf,
+				    emit_builder_addr(phi_r->getResultId(), builder.makeUintConstant(k_tail_base + j)),
+				    LinAlgComponentType::U8);
+				if (!b)
+				{
+					builder.setBuildPoint(saved_build_point);
+					return false;
+				}
+				auto *widen = builder.addInstruction(u32_type, spv::OpUConvert);
+				widen->addIdOperand(b);
+				auto *ins = builder.addInstruction(u32_type, spv::OpBitFieldInsert);
+				ins->addIdOperand(mat_word);
+				ins->addIdOperand(widen->getResultId());
+				ins->addIdOperand(builder.makeUintConstant(j * 8u));
+				ins->addIdOperand(builder.makeUintConstant(8u));
+				mat_word = ins->getResultId();
+			}
+
+			auto *dot = builder.addInstruction(u32_type, idot_op);
+			dot->addIdOperand(idot_swap_operands ? in_tail_u32 : mat_word);
+			dot->addIdOperand(idot_swap_operands ? mat_word : in_tail_u32);
+			dot->addImmediateOperand(spv::PackedVectorFormatPackedVectorFormat4x8BitKHR);
+
+			auto *sum = builder.addInstruction(u32_type, spv::OpIAdd);
+			sum->addIdOperand(row_acc_id);
+			sum->addIdOperand(dot->getResultId());
+			row_acc_id = sum->getResultId();
+		}
+		else if (dot_mode == LinAlgMatVecDotMode::Float16Dot2F16 ||
+		         dot_mode == LinAlgMatVecDotMode::Float16Dot2F32)
+		{
+			spv::Id m0 = builder_load_linalg_raw_element(
+			    impl, buf.is_ssbo, p_buf,
+			    emit_builder_addr(phi_r->getResultId(), builder.makeUintConstant(k_tail_base)), mat_comp);
+			if (!m0)
+			{
+				builder.setBuildPoint(saved_build_point);
+				return false;
+			}
+			auto *mat_pair = builder.addInstruction(f16x2_type, spv::OpCompositeConstruct);
+			mat_pair->addIdOperand(m0);
+			mat_pair->addIdOperand(builder.makeNullConstant(f16_type));
+
+			auto *in_pair = builder.addInstruction(f16x2_type, spv::OpBitcast);
+			in_pair->addIdOperand(in_tail_u32);
+
+			auto *dot = builder.addInstruction(acc_spv_type, fdot_op);
+			dot->addIdOperand(mat_pair->getResultId());
+			dot->addIdOperand(in_pair->getResultId());
+			dot->addIdOperand(row_acc_id);
+			row_acc_id = dot->getResultId();
+		}
+	}
+
+	{
+		spv::Id store_val = row_acc_id;
+		if (loop_acc_type != acc_spv_type)
+		{
+			auto *bc = builder.addInstruction(acc_spv_type, spv::OpBitcast);
+			bc->addIdOperand(store_val);
+			store_val = bc->getResultId();
+		}
+		if (view.mat.rows == 1u)
+		{
+			auto *st = builder.addInstruction(spv::OpStore);
+			st->addIdOperand(out_var);
+			st->addIdOperand(store_val);
+		}
+		else
+		{
+			auto *out_ptr = builder.addInstruction(
+			    builder.makePointer(spv::StorageClassFunction, acc_spv_type), spv::OpInBoundsAccessChain);
+			out_ptr->addIdOperand(out_var);
+			out_ptr->addIdOperand(phi_r->getResultId());
+			auto *st = builder.addInstruction(spv::OpStore);
+			st->addIdOperand(out_ptr->getResultId());
+			st->addIdOperand(store_val);
+		}
 	}
 	builder.createBranch(r_cont);
 
@@ -5056,7 +5758,7 @@ static bool emit_linalg_mat_vec_mul(Converter::Impl &impl, const llvm::CallInst 
 
 	auto *call = impl.allocate(spv::OpFunctionCall, out_acc_vec_type);
 	call->add_id(func->getId());
-	call->add_id(in_vec_ctor->id);
+	call->add_id(in_param_arg_id);
 	call->add_id(view.byte_offset_id);
 	call->add_id(view.byte_stride_id);
 	if (has_bias)
@@ -5074,11 +5776,16 @@ static bool emit_linalg_mat_vec_mul(Converter::Impl &impl, const llvm::CallInst 
 	auto *ctor = impl.allocate(spv::OpCompositeConstruct, instruction, ret_vec_spv_ty);
 	for (uint32_t r = 0; r < view.mat.rows; r++)
 	{
-		auto *ext = impl.allocate(spv::OpCompositeExtract, acc_spv_type);
-		ext->add_id(call->id);
-		ext->add_literal(r);
-		impl.add(ext);
-		spv::Id out_lane = convert_linalg_component_to_dxil_scalar(impl, ext->id, acc_comp, out_elem_llvm);
+		spv::Id elem_val = call->id;
+		if (view.mat.rows > 1u)
+		{
+			auto *ext = impl.allocate(spv::OpCompositeExtract, acc_spv_type);
+			ext->add_id(call->id);
+			ext->add_literal(r);
+			impl.add(ext);
+			elem_val = ext->id;
+		}
+		spv::Id out_lane = convert_linalg_component_to_dxil_scalar(impl, elem_val, acc_comp, out_elem_llvm);
 		if (!out_lane)
 			return false;
 		ctor->add_id(out_lane);

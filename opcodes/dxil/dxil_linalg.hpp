@@ -113,6 +113,7 @@ struct LinAlgThreadMatrixView
 	spv::Id byte_stride_id = 0;
 	LinAlgMatrixLayout layout = LinAlgMatrixLayout::RowMajor;
 	uint32_t alignment = 128;
+	bool stride_aligned4 = false;
 	LinAlgMatrixType mat = {};
 };
 
