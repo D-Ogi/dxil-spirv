@@ -943,7 +943,8 @@ typedef struct dxil_spv_option_mixed_float_dot_product
 {
 	dxil_spv_option_base base;
 	dxil_spv_bool fp16_fp16_fp32;
-	dxil_spv_bool reserved[4]; /* 4 unique features in the extension + reserved for hypothetical promoted EXT to avoid revving ABI again. */
+	dxil_spv_bool fp16_fp16_fp16;
+	dxil_spv_bool reserved[3]; /* 4 unique features in the extension + reserved for hypothetical promoted EXT to avoid revving ABI again. */
 } dxil_spv_option_mixed_float_dot_product;
 
 typedef struct dxil_spv_option_compute_shader_derivatives_quad

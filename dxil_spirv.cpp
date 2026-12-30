@@ -205,6 +205,7 @@ static void print_help()
 	     "\t[--shader-quirk <index>]\n"
 	     "\t[--non-semantic]\n"
 	     "\t[--mixed-float-dot-product]\n"
+	     "\t[--mixed-float-dot-product-fp16]\n"
 	     "\t[--assume-ssbo-32bit-wrapping]\n"
 	     "\t[--view-instancing]\n"
 	     "\t[--view-instancing-last-pre-rasterization-stage]\n"
@@ -277,6 +278,7 @@ struct Arguments
 	bool bfloat16 = false;
 	bool non_semantic = false;
 	bool mixed_float_dot_product = false;
+	bool mixed_float_dot_product_fp16 = false;
 	bool legacy_structurizer = false;
 	std::vector<dxil_spv_shader_quirk> quirks;
 
@@ -941,6 +943,7 @@ int main(int argc, char **argv)
 	});
 	cbs.add("--non-semantic", [&](CLIParser &) { args.non_semantic = true; });
 	cbs.add("--mixed-float-dot-product", [&](CLIParser &) { args.mixed_float_dot_product = true; });
+	cbs.add("--mixed-float-dot-product-fp16", [&](CLIParser &) { args.mixed_float_dot_product_fp16 = true; });
 	cbs.add("--meta-descriptor", [&](CLIParser &parser) {
 		MetaDescriptor meta = {};
 		meta.meta = dxil_spv_meta_descriptor(parser.next_uint());
@@ -1374,9 +1377,11 @@ int main(int argc, char **argv)
 		dxil_spv_converter_add_option(converter, &sem.base);
 	}
 
-	if (args.mixed_float_dot_product)
+	if (args.mixed_float_dot_product || args.mixed_float_dot_product_fp16)
 	{
-		dxil_spv_option_mixed_float_dot_product mixed = {{ DXIL_SPV_OPTION_MIXED_FLOAT_DOT_PRODUCT }, DXIL_SPV_TRUE };
+		dxil_spv_option_mixed_float_dot_product mixed = {{ DXIL_SPV_OPTION_MIXED_FLOAT_DOT_PRODUCT }};
+		mixed.fp16_fp16_fp32 = args.mixed_float_dot_product ? DXIL_SPV_TRUE : DXIL_SPV_FALSE;
+		mixed.fp16_fp16_fp16 = args.mixed_float_dot_product_fp16 ? DXIL_SPV_TRUE : DXIL_SPV_FALSE;
 		dxil_spv_converter_add_option(converter, &mixed.base);
 	}
 

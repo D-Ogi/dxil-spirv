@@ -1764,6 +1764,7 @@ dxil_spv_result dxil_spv_converter_add_option(dxil_spv_converter converter, cons
 		OptionMixedDotProduct helper;
 		auto *dot = reinterpret_cast<const dxil_spv_option_mixed_float_dot_product *>(option);
 		helper.fp16_fp16_fp32 = dot->fp16_fp16_fp32;
+		helper.fp16_fp16_fp16 = dot->fp16_fp16_fp16;
 
 		converter->options.emplace_back(duplicate(helper));
 		break;

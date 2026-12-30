@@ -11362,6 +11362,7 @@ void Converter::Impl::set_option(const OptionBase &cap)
 	{
 		auto &dot = static_cast<const OptionMixedDotProduct &>(cap);
 		options.mixed_dot_product_fp16_fp16_fp32 = dot.fp16_fp16_fp32;
+		options.mixed_dot_product_fp16_fp16_fp16 = dot.fp16_fp16_fp16;
 		break;
 	}
 

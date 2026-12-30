@@ -953,6 +953,7 @@ struct OptionMixedDotProduct : OptionBase
 	}
 
 	bool fp16_fp16_fp32 = false;
+	bool fp16_fp16_fp16 = false;
 };
 
 struct OptionComputeShaderDerivativesQuad : OptionBase
