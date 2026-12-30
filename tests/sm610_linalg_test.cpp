@@ -15,8 +15,10 @@
 #include "dxil_spirv_c.h"
 #include "sm610_linalg_fixture.h"
 #include "sm610_linalg_ops_fixture.h"
+#include "sm610_linalg_dot_fp8_fixture.h"
 #include "spirv.hpp"
 
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,6 +60,9 @@ struct CompileOptions
 	bool coopmat_conversions = true;
 	bool use_bda = false;
 	bool min_precision_native_16bit = true;
+	bool shader_i8_dot = false;
+	bool mixed_dot_fp16_fp32 = false;
+	bool mixed_dot_fp16_fp16 = false;
 };
 
 struct CompileResult
@@ -170,6 +175,25 @@ static CompileResult compile_fixture_ex(const uint8_t *blob, size_t size, const 
 			{
 				dxil_spv_option_min_precision_native_16bit option = {
 					{ DXIL_SPV_OPTION_MIN_PRECISION_NATIVE_16BIT }, DXIL_SPV_TRUE
+				};
+				dxil_spv_converter_add_option(converter, &option.base);
+			}
+
+			if (opts.shader_i8_dot)
+			{
+				dxil_spv_option_shader_i8_dot option = {
+					{ DXIL_SPV_OPTION_SHADER_I8_DOT }, DXIL_SPV_TRUE
+				};
+				dxil_spv_converter_add_option(converter, &option.base);
+			}
+
+			if (opts.mixed_dot_fp16_fp32 || opts.mixed_dot_fp16_fp16)
+			{
+				dxil_spv_option_mixed_float_dot_product option = {
+					{ DXIL_SPV_OPTION_MIXED_FLOAT_DOT_PRODUCT },
+					opts.mixed_dot_fp16_fp32 ? DXIL_SPV_TRUE : DXIL_SPV_FALSE,
+					opts.mixed_dot_fp16_fp16 ? DXIL_SPV_TRUE : DXIL_SPV_FALSE,
+					{ DXIL_SPV_FALSE, DXIL_SPV_FALSE, DXIL_SPV_FALSE }
 				};
 				dxil_spv_converter_add_option(converter, &option.base);
 			}
@@ -342,6 +366,21 @@ static bool has_uint32_constant(const std::vector<uint32_t> &words, uint32_t val
 		{
 			return true;
 		}
+		i += word_count;
+	}
+	return false;
+}
+
+static bool has_float8_type(const std::vector<uint32_t> &words)
+{
+	for (size_t i = 5; i < words.size(); )
+	{
+		uint32_t word_count = words[i] >> 16;
+		uint32_t opcode = words[i] & 0xffffu;
+		if (word_count == 0 || i + word_count > words.size())
+			break;
+		if (opcode == uint32_t(spv::OpTypeFloat) && word_count >= 3 && words[i + 2] == 8u)
+			return true;
 		i += word_count;
 	}
 	return false;
@@ -933,10 +972,439 @@ static void test_c3_large_matvec_loop()
 	check("c3-large-matvec-16x16 [BDA]: spirv-val passes", validate_spirv("c3_mv16_bda", bda.spirv));
 }
 
-int main()
+/* --- Hardware dot-product MatVec and ALU FP8 unit tests --- */
+
+static uint32_t alu_find_umsb_u32(uint32_t x)
+{
+	if (x == 0)
+		return 0xffffffffu;
+	uint32_t bit = 31;
+	while ((x & (1u << bit)) == 0)
+		bit--;
+	return bit;
+}
+
+static uint16_t alu_fp8_e4m3fn_to_f16(uint8_t byte_val)
+{
+	uint32_t v = byte_val;
+	uint32_t sign_h = (v & 0x80u) << 8;
+	uint32_t abs8 = v & 0x7fu;
+	uint32_t exp8 = abs8 >> 3;
+	uint32_t mant8 = abs8 & 7u;
+	uint32_t norm_body = ((exp8 + 8u) << 10) | (mant8 << 7);
+	uint32_t lead = alu_find_umsb_u32(mant8);
+	uint32_t sub_nz = ((lead + 6u) << 10) | ((mant8 << (10u - lead)) & 0x3ffu);
+	uint32_t sub_body = (mant8 == 0u) ? 0u : sub_nz;
+	uint32_t fin_body = (exp8 == 0u) ? sub_body : norm_body;
+	uint32_t body = (abs8 == 0x7fu) ? 0x7e00u : fin_body;
+	return uint16_t(sign_h | body);
+}
+
+static uint16_t alu_fp8_e5m2_to_f16(uint8_t byte_val)
+{
+	return uint16_t(uint32_t(byte_val) << 8);
+}
+
+static uint8_t alu_f16_to_fp8_e5m2(uint16_t bits16)
+{
+	uint32_t bits = bits16;
+	uint32_t sign = (bits >> 8) & 0x80u;
+	uint32_t abs16 = bits & 0x7fffu;
+	uint32_t q = abs16 >> 8;
+	uint32_t rounded = (abs16 + 0x7fu + (q & 1u)) >> 8;
+	uint32_t mag = (abs16 > 0x7c00u) ? 0x7eu : ((abs16 == 0x7c00u) ? 0x7cu : rounded);
+	return uint8_t(sign | mag);
+}
+
+static uint8_t alu_f16_to_fp8_e4m3fn(uint16_t bits16)
+{
+	uint32_t bits = bits16;
+	uint32_t sign = (bits >> 8) & 0x80u;
+	uint32_t abs16 = bits & 0x7fffu;
+	uint32_t exp16 = abs16 >> 10;
+	uint32_t mant16 = abs16 & 0x3ffu;
+	uint32_t raw = abs16 - 0x2000u;
+	uint32_t nq = raw >> 7;
+	uint32_t norm_res = (raw + 0x3fu + (nq & 1u)) >> 7;
+	uint32_t sig = mant16 | 0x400u;
+	uint32_t safe_shift = (exp16 < 5u || exp16 > 8u) ? 11u : (16u - exp16);
+	uint32_t sq = sig >> safe_shift;
+	uint32_t one_sh = 1u << safe_shift;
+	uint32_t rem = sig & (one_sh - 1u);
+	uint32_t half = one_sh >> 1;
+	bool round_up = (rem > half) || (rem == half && (sq & 1u) != 0u);
+	uint32_t sub_nz = sq + (round_up ? 1u : 0u);
+	uint32_t sub_res = (abs16 <= 0x1400u) ? 0u : sub_nz;
+	uint32_t fin_mag = (abs16 < 0x2400u) ? sub_res : norm_res;
+	uint32_t mag = (abs16 > 0x5f40u) ? 0x7fu : fin_mag;
+	return uint8_t(sign | mag);
+}
+
+static double f16_bits_to_double(uint16_t h)
+{
+	double sign = (h & 0x8000u) ? -1.0 : 1.0;
+	uint32_t exp = (h >> 10) & 0x1fu;
+	uint32_t mant = h & 0x3ffu;
+	if (exp == 0x1fu)
+		return mant == 0 ? sign * INFINITY : NAN;
+	if (exp == 0)
+		return sign * ldexp(double(mant), -24);
+	return sign * ldexp(double(0x400u | mant), int(exp) - 25);
+}
+
+static double ref_fp8_to_double(uint8_t b, bool is_e5m2)
+{
+	double sign = (b & 0x80u) ? -1.0 : 1.0;
+	uint32_t exp_bits = is_e5m2 ? 5u : 4u;
+	uint32_t mant_bits = is_e5m2 ? 2u : 3u;
+	int bias = is_e5m2 ? 15 : 7;
+	uint32_t max_exp = (1u << exp_bits) - 1u;
+	uint32_t mant_mask = (1u << mant_bits) - 1u;
+	uint32_t exp = (b >> mant_bits) & max_exp;
+	uint32_t mant = b & mant_mask;
+	if (exp == max_exp)
+	{
+		if (is_e5m2)
+			return mant == 0 ? sign * INFINITY : NAN;
+		if (mant == mant_mask)
+			return NAN;
+	}
+	if (exp == 0)
+		return sign * ldexp(double(mant), 1 - bias - int(mant_bits));
+	return sign * ldexp(double((1u << mant_bits) | mant), int(exp) - bias - int(mant_bits));
+}
+
+static uint8_t ref_f16_to_fp8_rtne(uint16_t h, bool is_e5m2)
+{
+	uint8_t sign = uint8_t((h >> 8) & 0x80u);
+	double val = fabs(f16_bits_to_double(h));
+	if (isnan(val))
+		return uint8_t(sign | (is_e5m2 ? 0x7eu : 0x7fu));
+	if (isinf(val))
+		return uint8_t(sign | (is_e5m2 ? 0x7cu : 0x7fu));
+	if (val == 0.0)
+		return sign;
+
+	/* Overflow threshold: halfway past max finite value. */
+	if (!is_e5m2)
+	{
+		/* Max finite E4M3FN is 0x7E = 448.0 (even); next step is 480.0 -> midpoint 464.0 ties to 0x7E. */
+		if (val > 464.0)
+			return uint8_t(sign | 0x7fu);
+	}
+	else
+	{
+		/* Max finite E5M2 is 0x7B = 57344.0 (odd); next step is 65536.0 -> midpoint 61440.0 ties to Inf 0x7C. */
+		if (val >= 61440.0)
+			return uint8_t(sign | 0x7cu);
+	}
+
+	uint8_t max_fin = is_e5m2 ? 0x7bu : 0x7eu;
+	uint8_t best = 0;
+	double best_err = HUGE_VAL;
+	for (uint32_t c = 0; c <= max_fin; c++)
+	{
+		double cv = ref_fp8_to_double(uint8_t(c), is_e5m2);
+		double err = fabs(val - cv);
+		if (err < best_err || (err == best_err && (best & 1u) != 0u && (c & 1u) == 0u))
+		{
+			best_err = err;
+			best = uint8_t(c);
+		}
+	}
+	return uint8_t(sign | best);
+}
+
+static void test_fp8_alu_reference_bit_exact()
+{
+	unsigned e4_dec_err = 0, e5_dec_err = 0;
+	for (uint32_t b = 0; b < 256u; b++)
+	{
+		uint16_t h4 = alu_fp8_e4m3fn_to_f16(uint8_t(b));
+		double got4 = f16_bits_to_double(h4);
+		double exp4 = ref_fp8_to_double(uint8_t(b), false);
+		bool sign_match4 = ((h4 >> 15) == (b >> 7));
+		if (isnan(exp4))
+		{
+			if (!isnan(got4) || !sign_match4)
+				e4_dec_err++;
+		}
+		else if (!(got4 == exp4 && sign_match4))
+		{
+			e4_dec_err++;
+		}
+
+		uint16_t h5 = alu_fp8_e5m2_to_f16(uint8_t(b));
+		double got5 = f16_bits_to_double(h5);
+		double exp5 = ref_fp8_to_double(uint8_t(b), true);
+		bool sign_match5 = ((h5 >> 15) == (b >> 7));
+		if (isnan(exp5))
+		{
+			if (!isnan(got5) || !sign_match5)
+				e5_dec_err++;
+		}
+		else if (!(got5 == exp5 && sign_match5))
+		{
+			e5_dec_err++;
+		}
+	}
+	check("fp8-alu: all 256 E4M3FN -> F16 values bit-exact (subnormals, 448.0, no Inf, qNaN)", e4_dec_err == 0);
+	check("fp8-alu: all 256 E5M2 -> F16 values bit-exact (subnormals, Inf, NaN)", e5_dec_err == 0);
+
+	unsigned e4_enc_err = 0, e5_enc_err = 0;
+	for (uint32_t h = 0; h < 65536u; h++)
+	{
+		if (alu_f16_to_fp8_e4m3fn(uint16_t(h)) != ref_f16_to_fp8_rtne(uint16_t(h), false))
+			e4_enc_err++;
+		if (alu_f16_to_fp8_e5m2(uint16_t(h)) != ref_f16_to_fp8_rtne(uint16_t(h), true))
+			e5_enc_err++;
+	}
+	check("fp8-alu: all 65536 F16 -> E4M3FN encodings bit-exact (RTNE, subnormals, 464.0 tie, overflow NaN)",
+	      e4_enc_err == 0);
+	check("fp8-alu: all 65536 F16 -> E5M2 encodings bit-exact (RTNE, subnormals, 61440.0 overflow Inf)",
+	      e5_enc_err == 0);
+}
+
+static void test_hw_dot_int8_matvec()
+{
+	CompileOptions dot_on;
+	dot_on.shader_i8_dot = true;
+
+	auto i8_on = compile_fixture_ex(linalg_dot_i8_unrolled_dxil, sizeof(linalg_dot_i8_unrolled_dxil), dot_on);
+	check("matvec-dot-i8 [unrolled, dot=on]: succeeds", i8_on.res == DXIL_SPV_SUCCESS);
+	check("matvec-dot-i8 [unrolled, dot=on]: emits OpSDotKHR and SPV_KHR_integer_dot_product",
+	      has_extension(i8_on.spirv, "SPV_KHR_integer_dot_product") &&
+	      has_capability(i8_on.spirv, spv::CapabilityDotProductKHR) &&
+	      has_capability(i8_on.spirv, spv::CapabilityDotProductInput4x8BitPackedKHR) &&
+	      count_opcode(i8_on.spirv, spv::OpSDotKHR) == 32 &&
+	      count_opcode(i8_on.spirv, spv::OpUDotKHR) == 0);
+	check("matvec-dot-i8 [unrolled, dot=on]: spirv-val passes", validate_spirv("dot_i8_unr", i8_on.spirv));
+
+	CompileOptions dot_off;
+	dot_off.shader_i8_dot = false;
+	auto i8_off = compile_fixture_ex(linalg_dot_i8_unrolled_dxil, sizeof(linalg_dot_i8_unrolled_dxil), dot_off);
+	check("matvec-dot-i8 [unrolled, dot=off]: scalar fallback emits zero OpSDotKHR",
+	      i8_off.res == DXIL_SPV_SUCCESS && count_opcode(i8_off.spirv, spv::OpSDotKHR) == 0);
+	check("matvec-dot-i8 [unrolled, dot=off]: spirv-val passes", validate_spirv("dot_i8_off", i8_off.spirv));
+
+	auto u8_on = compile_fixture_ex(linalg_dot_u8_unrolled_dxil, sizeof(linalg_dot_u8_unrolled_dxil), dot_on);
+	check("matvec-dot-u8 [unrolled, dot=on]: emits OpUDotKHR with signed output",
+	      u8_on.res == DXIL_SPV_SUCCESS &&
+	      count_opcode(u8_on.spirv, spv::OpUDotKHR) == 32 &&
+	      count_opcode(u8_on.spirv, spv::OpSDotKHR) == 0);
+	check("matvec-dot-u8 [unrolled, dot=on]: spirv-val passes", validate_spirv("dot_u8_unr", u8_on.spirv));
+
+	auto su8 = compile_fixture_ex(linalg_dot_su8_mixed_dxil, sizeof(linalg_dot_su8_mixed_dxil), dot_on);
+	check("matvec-dot-su8 [mixed I8xU8 and U8xI8]: emits OpSUDotKHR",
+	      su8.res == DXIL_SPV_SUCCESS &&
+	      count_opcode(su8.spirv, spv::OpSUDotKHR) == 16 &&
+	      count_opcode(su8.spirv, spv::OpSDotKHR) == 0 &&
+	      count_opcode(su8.spirv, spv::OpUDotKHR) == 0);
+	check("matvec-dot-su8 [mixed I8xU8 and U8xI8]: spirv-val passes", validate_spirv("dot_su8", su8.spirv));
+
+	auto odd = compile_fixture_ex(linalg_dot_i8_odd_tail_dxil, sizeof(linalg_dot_i8_odd_tail_dxil), dot_on);
+	check("matvec-dot-i8 [odd K=5 unrolled + K=13 loop tail]: emits OpSDotKHR and structured loop",
+	      odd.res == DXIL_SPV_SUCCESS &&
+	      count_opcode(odd.spirv, spv::OpSDotKHR) == 10 &&
+	      count_opcode(odd.spirv, spv::OpLoopMerge) == 2);
+	check("matvec-dot-i8 [odd K=5 + K=13]: spirv-val passes", validate_spirv("dot_i8_odd", odd.spirv));
+
+	auto i8_loop = compile_fixture_ex(linalg_dot_i8_loop_16x16_dxil, sizeof(linalg_dot_i8_loop_16x16_dxil), dot_on);
+	check("matvec-dot-i8 [16x16 loop SSBO]: emits OpSDotKHR + 2D loop",
+	      i8_loop.res == DXIL_SPV_SUCCESS &&
+	      count_opcode(i8_loop.spirv, spv::OpSDotKHR) == 1 &&
+	      count_opcode(i8_loop.spirv, spv::OpLoopMerge) == 2);
+	check("matvec-dot-i8 [16x16 loop SSBO]: spirv-val passes", validate_spirv("dot_i8_16_ssbo", i8_loop.spirv));
+
+	CompileOptions dot_on_bda = dot_on;
+	dot_on_bda.use_bda = true;
+	auto u8_loop_bda = compile_fixture_ex(linalg_dot_u8_loop_16x16_dxil, sizeof(linalg_dot_u8_loop_16x16_dxil), dot_on_bda);
+	check("matvec-dot-u8 [16x16 loop BDA]: emits OpUDotKHR + PhysicalStorageBufferAddresses",
+	      u8_loop_bda.res == DXIL_SPV_SUCCESS &&
+	      has_capability(u8_loop_bda.spirv, spv::CapabilityPhysicalStorageBufferAddresses) &&
+	      count_opcode(u8_loop_bda.spirv, spv::OpUDotKHR) == 1 &&
+	      count_opcode(u8_loop_bda.spirv, spv::OpLoopMerge) == 2);
+	check("matvec-dot-u8 [16x16 loop BDA]: spirv-val passes", validate_spirv("dot_u8_16_bda", u8_loop_bda.spirv));
+}
+
+static void test_hw_dot_f16_matvec()
+{
+	CompileOptions both_on;
+	both_on.mixed_dot_fp16_fp16 = true;
+	both_on.mixed_dot_fp16_fp32 = true;
+
+	auto f16_16 = compile_fixture_ex(linalg_dot_f16_f16_dxil, sizeof(linalg_dot_f16_f16_dxil), both_on);
+	check("matvec-dot-f16 [F16->F16 unrolled, acc16=on]: emits OpFDot2MixAcc16VALVE",
+	      f16_16.res == DXIL_SPV_SUCCESS &&
+	      has_extension(f16_16.spirv, "SPV_VALVE_mixed_float_dot_product") &&
+	      has_capability(f16_16.spirv, spv::CapabilityDotProductFloat16AccFloat16VALVE) &&
+	      count_opcode(f16_16.spirv, spv::OpFDot2MixAcc16VALVE) == 64 &&
+	      count_opcode(f16_16.spirv, spv::OpFDot2MixAcc32VALVE) == 0 &&
+	      count_opcode(f16_16.spirv, spv::OpFMul) == 0);
+	check("matvec-dot-f16 [F16->F16 unrolled, acc16=on]: spirv-val passes", validate_spirv("dot_f16_16", f16_16.spirv));
+
+	CompileOptions only_acc32;
+	only_acc32.mixed_dot_fp16_fp32 = true;
+	auto f16_fb32 = compile_fixture_ex(linalg_dot_f16_f16_dxil, sizeof(linalg_dot_f16_f16_dxil), only_acc32);
+	check("matvec-dot-f16 [F16->F16, acc16=off, acc32=on]: falls back to OpFDot2MixAcc32VALVE",
+	      f16_fb32.res == DXIL_SPV_SUCCESS &&
+	      has_capability(f16_fb32.spirv, spv::CapabilityDotProductFloat16AccFloat32VALVE) &&
+	      count_opcode(f16_fb32.spirv, spv::OpFDot2MixAcc32VALVE) == 64 &&
+	      count_opcode(f16_fb32.spirv, spv::OpFDot2MixAcc16VALVE) == 0);
+	check("matvec-dot-f16 [F16->F16, acc32=on]: spirv-val passes", validate_spirv("dot_f16_fb32", f16_fb32.spirv));
+
+	CompileOptions dot_off;
+	auto f16_off = compile_fixture_ex(linalg_dot_f16_f16_dxil, sizeof(linalg_dot_f16_f16_dxil), dot_off);
+	check("matvec-dot-f16 [F16->F16, both off]: scalar fallback emits zero OpFDot2MixAcc*VALVE",
+	      f16_off.res == DXIL_SPV_SUCCESS &&
+	      count_opcode(f16_off.spirv, spv::OpFDot2MixAcc16VALVE) == 0 &&
+	      count_opcode(f16_off.spirv, spv::OpFDot2MixAcc32VALVE) == 0);
+	check("matvec-dot-f16 [F16->F16, both off]: spirv-val passes", validate_spirv("dot_f16_off", f16_off.spirv));
+
+	auto f16_loop = compile_fixture_ex(linalg_dot_f16_loop_16x16_dxil, sizeof(linalg_dot_f16_loop_16x16_dxil), both_on);
+	check("matvec-dot-f16 [16x16 loop F16->F16 SSBO]: emits OpFDot2MixAcc16VALVE + 2D loop",
+	      f16_loop.res == DXIL_SPV_SUCCESS &&
+	      count_opcode(f16_loop.spirv, spv::OpFDot2MixAcc16VALVE) == 1 &&
+	      count_opcode(f16_loop.spirv, spv::OpLoopMerge) == 2);
+	check("matvec-dot-f16 [16x16 loop F16->F16 SSBO]: spirv-val passes", validate_spirv("dot_f16_16l", f16_loop.spirv));
+
+	CompileOptions both_on_bda = both_on;
+	both_on_bda.use_bda = true;
+	auto f16_loop_bda = compile_fixture_ex(linalg_dot_f16_loop_16x16_dxil, sizeof(linalg_dot_f16_loop_16x16_dxil), both_on_bda);
+	check("matvec-dot-f16 [16x16 loop F16->F16 BDA]: spirv-val passes",
+	      f16_loop_bda.res == DXIL_SPV_SUCCESS && validate_spirv("dot_f16_16l_bda", f16_loop_bda.spirv));
+
+	auto f32_odd = compile_fixture_ex(linalg_dot_f16_f32_odd_dxil, sizeof(linalg_dot_f16_f32_odd_dxil), both_on);
+	check("matvec-dot-f16 [F16->F32 odd K=5 + K=9]: emits OpFDot2MixAcc32VALVE (never Acc16)",
+	      f32_odd.res == DXIL_SPV_SUCCESS &&
+	      count_opcode(f32_odd.spirv, spv::OpFDot2MixAcc32VALVE) == 14 &&
+	      count_opcode(f32_odd.spirv, spv::OpFDot2MixAcc16VALVE) == 0 &&
+	      count_opcode(f32_odd.spirv, spv::OpLoopMerge) == 2);
+	check("matvec-dot-f16 [F16->F32 odd K=5 + K=9]: spirv-val passes", validate_spirv("dot_f16_f32_odd", f32_odd.spirv));
+
+	auto f32_loop = compile_fixture_ex(linalg_dot_f16_f32_loop_16x16_dxil, sizeof(linalg_dot_f16_f32_loop_16x16_dxil), both_on);
+	check("matvec-dot-f16 [16x16 loop F16->F32]: emits OpFDot2MixAcc32VALVE",
+	      f32_loop.res == DXIL_SPV_SUCCESS &&
+	      count_opcode(f32_loop.spirv, spv::OpFDot2MixAcc32VALVE) == 1 &&
+	      count_opcode(f32_loop.spirv, spv::OpFDot2MixAcc16VALVE) == 0);
+	check("matvec-dot-f16 [16x16 loop F16->F32]: spirv-val passes", validate_spirv("dot_f16_f32_16l", f32_loop.spirv));
+}
+
+static void test_alu_fp8_convert_and_matvec()
+{
+	CompileOptions alu_opts;
+	alu_opts.mixed_dot_fp16_fp16 = true;
+	alu_opts.mixed_dot_fp16_fp32 = true;
+
+	auto conv = compile_fixture_ex(linalg_fp8_convert_dxil, sizeof(linalg_fp8_convert_dxil), alu_opts);
+	check("fp8-alu-convert [wmma_fp8=off]: succeeds with zero OpTypeFloat 8 and zero CapabilityFloat8EXT",
+	      conv.res == DXIL_SPV_SUCCESS &&
+	      !has_float8_type(conv.spirv) &&
+	      !has_capability(conv.spirv, spv::CapabilityFloat8EXT));
+	check("fp8-alu-convert [wmma_fp8=off]: spirv-val passes", validate_spirv("fp8_conv", conv.spirv));
+
+	auto e4 = compile_fixture_ex(linalg_fp8_matvec_e4m3_dxil, sizeof(linalg_fp8_matvec_e4m3_dxil), alu_opts);
+	check("fp8-alu-matvec [E4M3FN unrolled+loop, acc16=on]: emits OpFDot2MixAcc16VALVE with zero Float8",
+	      e4.res == DXIL_SPV_SUCCESS &&
+	      !has_float8_type(e4.spirv) &&
+	      !has_capability(e4.spirv, spv::CapabilityFloat8EXT) &&
+	      count_opcode(e4.spirv, spv::OpFDot2MixAcc16VALVE) == 33 &&
+	      count_opcode(e4.spirv, spv::OpLoopMerge) == 2);
+	check("fp8-alu-matvec [E4M3FN unrolled+loop]: spirv-val passes", validate_spirv("fp8_mv_e4", e4.spirv));
+
+	auto e5 = compile_fixture_ex(linalg_fp8_matvec_e5m2_dxil, sizeof(linalg_fp8_matvec_e5m2_dxil), alu_opts);
+	check("fp8-alu-matvec [E5M2 unrolled+loop, acc16=on]: emits OpFDot2MixAcc16VALVE with zero Float8",
+	      e5.res == DXIL_SPV_SUCCESS &&
+	      !has_float8_type(e5.spirv) &&
+	      !has_capability(e5.spirv, spv::CapabilityFloat8EXT) &&
+	      count_opcode(e5.spirv, spv::OpFDot2MixAcc16VALVE) == 33 &&
+	      count_opcode(e5.spirv, spv::OpLoopMerge) == 2);
+	check("fp8-alu-matvec [E5M2 unrolled+loop]: spirv-val passes", validate_spirv("fp8_mv_e5", e5.spirv));
+
+	CompileOptions alu_bda = alu_opts;
+	alu_bda.use_bda = true;
+	auto e4_bda = compile_fixture_ex(linalg_fp8_matvec_e4m3_dxil, sizeof(linalg_fp8_matvec_e4m3_dxil), alu_bda);
+	check("fp8-alu-matvec [E4M3FN BDA]: spirv-val passes with zero Float8",
+	      e4_bda.res == DXIL_SPV_SUCCESS && !has_float8_type(e4_bda.spirv) &&
+	      validate_spirv("fp8_mv_e4_bda", e4_bda.spirv));
+
+	CompileOptions scalar_opts;
+	auto e4_sc = compile_fixture_ex(linalg_fp8_matvec_e4m3_dxil, sizeof(linalg_fp8_matvec_e4m3_dxil), scalar_opts);
+	check("fp8-alu-matvec [E4M3FN scalar fallback]: succeeds with zero Float8 and zero OpFDot2MixAcc*VALVE",
+	      e4_sc.res == DXIL_SPV_SUCCESS &&
+	      !has_float8_type(e4_sc.spirv) &&
+	      count_opcode(e4_sc.spirv, spv::OpFDot2MixAcc16VALVE) == 0 &&
+	      count_opcode(e4_sc.spirv, spv::OpFDot2MixAcc32VALVE) == 0);
+	check("fp8-alu-matvec [E4M3FN scalar fallback]: spirv-val passes", validate_spirv("fp8_mv_e4_sc", e4_sc.spirv));
+
+	auto wave_fp8 = compile_fixture_ex(linalg_neg_wave_fp8_dxil, sizeof(linalg_neg_wave_fp8_dxil), alu_opts);
+	check("fp8-wave-refusal [wmma_fp8=off]: Wave-scope FP8 cooperative matrix still refused",
+	      wave_fp8.res != DXIL_SPV_SUCCESS && says(wave_fp8.errors, "native FP8 cooperative matrix"));
+}
+
+static bool write_spv_file(const std::string &path, const std::vector<uint32_t> &words)
+{
+	FILE *f = fopen(path.c_str(), "wb");
+	if (!f)
+		return false;
+	bool ok = fwrite(words.data(), sizeof(uint32_t), words.size(), f) == words.size();
+	fclose(f);
+	return ok;
+}
+
+static int dump_dot_fp8_spirv(const char *out_dir)
+{
+	CompileOptions opts;
+	opts.shader_i8_dot = true;
+	opts.mixed_dot_fp16_fp16 = true;
+	opts.mixed_dot_fp16_fp32 = true;
+
+	struct DumpItem
+	{
+		const char *name;
+		const uint8_t *blob;
+		size_t size;
+	};
+	const DumpItem items[] = {
+		{ "matvec_i8_dot4_16x16.spv", linalg_dot_i8_loop_16x16_dxil, sizeof(linalg_dot_i8_loop_16x16_dxil) },
+		{ "matvec_u8_dot4_16x16.spv", linalg_dot_u8_loop_16x16_dxil, sizeof(linalg_dot_u8_loop_16x16_dxil) },
+		{ "matvec_f16_f16_dot2_16x16.spv", linalg_dot_f16_loop_16x16_dxil, sizeof(linalg_dot_f16_loop_16x16_dxil) },
+		{ "matvec_f16_f32_dot2_16x16.spv", linalg_dot_f16_f32_loop_16x16_dxil, sizeof(linalg_dot_f16_f32_loop_16x16_dxil) },
+		{ "matvec_fp8_e4m3_dot2.spv", linalg_fp8_matvec_e4m3_dxil, sizeof(linalg_fp8_matvec_e4m3_dxil) },
+		{ "matvec_fp8_e5m2_dot2.spv", linalg_fp8_matvec_e5m2_dxil, sizeof(linalg_fp8_matvec_e5m2_dxil) },
+		{ "convert_fp8_alu.spv", linalg_fp8_convert_dxil, sizeof(linalg_fp8_convert_dxil) },
+	};
+
+	for (const auto &it : items)
+	{
+		auto r = compile_fixture_ex(it.blob, it.size, opts);
+		if (r.res != DXIL_SPV_SUCCESS || r.spirv.empty())
+		{
+			fprintf(stderr, "FAIL dump compile %s: %s\n", it.name, r.errors.c_str());
+			return 1;
+		}
+		std::string full = std::string(out_dir) + "/" + it.name;
+		if (!write_spv_file(full, r.spirv))
+		{
+			fprintf(stderr, "FAIL dump write %s\n", full.c_str());
+			return 1;
+		}
+		printf("DUMPED %s (%zu bytes)\n", full.c_str(), r.spirv.size() * 4);
+	}
+	return 0;
+}
+
+int main(int argc, char **argv)
 {
 	g_spirv_val = getenv("DXIL_SPV_SPIRV_VAL");
 	dxil_spv_begin_thread_allocator_context();
+
+	if (argc >= 3 && strcmp(argv[1], "--dump-spv") == 0)
+	{
+		int rc = dump_dot_fp8_spirv(argv[2]);
+		dxil_spv_end_thread_allocator_context();
+		return rc;
+	}
 
 	test_options_are_reported();
 	test_control_succeeds();
@@ -970,6 +1438,11 @@ int main()
 	test_c3_indexed_ssbo_338();
 	test_c3_large_matvec_loop();
 	test_c3_negative_rules();
+
+	test_fp8_alu_reference_bit_exact();
+	test_hw_dot_int8_matvec();
+	test_hw_dot_f16_matvec();
+	test_alu_fp8_convert_and_matvec();
 
 	dxil_spv_end_thread_allocator_context();
 

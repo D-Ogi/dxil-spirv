@@ -67,6 +67,32 @@ int main(void)
 		}
 	}
 
-	printf("PASS: sm610_c_api_test (7 checks, 0 failures)\n");
+	{
+		dxil_spv_option_mixed_float_dot_product mixed_opt;
+		mixed_opt.base.type = DXIL_SPV_OPTION_MIXED_FLOAT_DOT_PRODUCT;
+		mixed_opt.fp16_fp16_fp32 = DXIL_SPV_TRUE;
+		mixed_opt.fp16_fp16_fp16 = DXIL_SPV_TRUE;
+		mixed_opt.reserved[0] = DXIL_SPV_FALSE;
+		mixed_opt.reserved[1] = DXIL_SPV_FALSE;
+		mixed_opt.reserved[2] = DXIL_SPV_FALSE;
+
+		if (dxil_spv_converter_supports_option(mixed_opt.base.type) != DXIL_SPV_TRUE)
+		{
+			fprintf(stderr, "FAIL: DXIL_SPV_OPTION_MIXED_FLOAT_DOT_PRODUCT not supported\n");
+			return 1;
+		}
+		if (sizeof(mixed_opt.reserved) != 3u * sizeof(dxil_spv_bool))
+		{
+			fprintf(stderr, "FAIL: unexpected mixed_float_dot_product reserved array size\n");
+			return 1;
+		}
+		if (mixed_opt.fp16_fp16_fp16 != DXIL_SPV_TRUE || mixed_opt.fp16_fp16_fp32 != DXIL_SPV_TRUE)
+		{
+			fprintf(stderr, "FAIL: unexpected mixed_float_dot_product field values\n");
+			return 1;
+		}
+	}
+
+	printf("PASS: sm610_c_api_test (10 checks, 0 failures)\n");
 	return 0;
 }
