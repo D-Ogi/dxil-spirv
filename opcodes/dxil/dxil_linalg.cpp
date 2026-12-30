@@ -675,8 +675,19 @@ static bool linalg_component_supports_atomic_add(LinAlgComponentType comp)
 	}
 }
 
+static bool linalg_component_is_fp8(LinAlgComponentType comp)
+{
+	return comp == LinAlgComponentType::F8_E4M3FN || comp == LinAlgComponentType::F8_E5M2;
+}
+
+static bool linalg_use_alu_fp8(const Converter::Impl &impl, LinAlgComponentType comp)
+{
+	return linalg_component_is_fp8(comp) && !impl.options.wmma_fp8;
+}
+
 static bool linalg_component_feature_enabled(const Converter::Impl &impl, uint32_t comp,
-                                             const char *op_name, uint32_t opcode)
+                                             const char *op_name, uint32_t opcode,
+                                             bool allow_alu_fp8 = false)
 {
 	if (!is_known_component(comp))
 	{
@@ -690,9 +701,7 @@ static bool linalg_component_feature_enabled(const Converter::Impl &impl, uint32
 		     op_name, opcode, comp);
 		return false;
 	}
-	if ((LinAlgComponentType(comp) == LinAlgComponentType::F8_E4M3FN ||
-	     LinAlgComponentType(comp) == LinAlgComponentType::F8_E5M2) &&
-	    !impl.options.wmma_fp8)
+	if (linalg_component_is_fp8(LinAlgComponentType(comp)) && !impl.options.wmma_fp8 && !allow_alu_fp8)
 	{
 		LOGE("Linear Algebra %s (opcode %u): FP8 component %u requires native FP8 support.\n",
 		     op_name, opcode, comp);
@@ -1018,7 +1027,7 @@ static bool validate_linalg_op(Converter::Impl &impl, const llvm::CallInst *inst
 		}
 		uint32_t in_interp = 0;
 		if (!get_constant_operand(instruction, 4, &in_interp) ||
-		    !linalg_component_feature_enabled(impl, in_interp, rule->name, opcode))
+		    !linalg_component_feature_enabled(impl, in_interp, rule->name, opcode, true))
 		{
 			return false;
 		}
@@ -1118,8 +1127,8 @@ static bool validate_linalg_op(Converter::Impl &impl, const llvm::CallInst *inst
 			     rule->name, opcode);
 			return false;
 		}
-		if (!linalg_component_feature_enabled(impl, src_interp, rule->name, opcode) ||
-		    !linalg_component_feature_enabled(impl, dst_interp, rule->name, opcode))
+		if (!linalg_component_feature_enabled(impl, src_interp, rule->name, opcode, true) ||
+		    !linalg_component_feature_enabled(impl, dst_interp, rule->name, opcode, true))
 		{
 			return false;
 		}
@@ -2910,6 +2919,448 @@ static bool emit_linalg_matrix_accumulate(Converter::Impl &impl, const llvm::Cal
 	return true;
 }
 
+/* Bit-exact ALU FP8 (E4M3FN / E5M2) -> F16 decoder (impl.allocate mode).
+ * Emits zero OpTypeFloat 8 or CapabilityFloat8EXT. */
+static spv::Id emit_fp8_to_f16(Converter::Impl &impl, spv::Id byte_u8_id, LinAlgComponentType fp8_comp)
+{
+	auto &builder = impl.builder();
+	spv::Id u32_type = builder.makeUintType(32);
+	spv::Id u16_type = builder.makeUintType(16);
+	spv::Id f16_type = builder.makeFloatType(16);
+
+	auto *v_op = impl.allocate(spv::OpUConvert, u32_type);
+	v_op->add_id(byte_u8_id);
+	impl.add(v_op);
+	spv::Id v = v_op->id;
+
+	if (fp8_comp == LinAlgComponentType::F8_E5M2)
+	{
+		/* E5M2 shares FP16's 5-bit exponent and bias 15: exact 8-bit left shift for all 256 values. */
+		auto *sh = impl.allocate(spv::OpShiftLeftLogical, u32_type);
+		sh->add_id(v);
+		sh->add_id(builder.makeUintConstant(8));
+		impl.add(sh);
+
+		auto *h16 = impl.allocate(spv::OpUConvert, u16_type);
+		h16->add_id(sh->id);
+		impl.add(h16);
+
+		auto *bc = impl.allocate(spv::OpBitcast, f16_type);
+		bc->add_id(h16->id);
+		impl.add(bc);
+		return bc->id;
+	}
+
+	/* E4M3FN: 4-bit exp (bias 7), 3-bit mantissa, no Inf, 0x7F/0xFF = qNaN, max finite 448.0. */
+	spv::Id bool_type = builder.makeBoolType();
+	if (!impl.glsl_std450_ext)
+		impl.glsl_std450_ext = builder.import("GLSL.std.450");
+
+	auto *sign_mask = impl.allocate(spv::OpBitwiseAnd, u32_type);
+	sign_mask->add_id(v);
+	sign_mask->add_id(builder.makeUintConstant(0x80u));
+	impl.add(sign_mask);
+
+	auto *sign_h = impl.allocate(spv::OpShiftLeftLogical, u32_type);
+	sign_h->add_id(sign_mask->id);
+	sign_h->add_id(builder.makeUintConstant(8));
+	impl.add(sign_h);
+
+	auto *abs8 = impl.allocate(spv::OpBitwiseAnd, u32_type);
+	abs8->add_id(v);
+	abs8->add_id(builder.makeUintConstant(0x7Fu));
+	impl.add(abs8);
+
+	auto *exp8 = impl.allocate(spv::OpShiftRightLogical, u32_type);
+	exp8->add_id(abs8->id);
+	exp8->add_id(builder.makeUintConstant(3));
+	impl.add(exp8);
+
+	auto *mant8 = impl.allocate(spv::OpBitwiseAnd, u32_type);
+	mant8->add_id(abs8->id);
+	mant8->add_id(builder.makeUintConstant(7u));
+	impl.add(mant8);
+
+	/* Normal E4M3FN: exp_f16 = exp8 + 8, mant_f16 = mant8 << 7. */
+	auto *norm_exp_add = impl.allocate(spv::OpIAdd, u32_type);
+	norm_exp_add->add_id(exp8->id);
+	norm_exp_add->add_id(builder.makeUintConstant(8));
+	impl.add(norm_exp_add);
+
+	auto *norm_exp_sh = impl.allocate(spv::OpShiftLeftLogical, u32_type);
+	norm_exp_sh->add_id(norm_exp_add->id);
+	norm_exp_sh->add_id(builder.makeUintConstant(10));
+	impl.add(norm_exp_sh);
+
+	auto *norm_mant_sh = impl.allocate(spv::OpShiftLeftLogical, u32_type);
+	norm_mant_sh->add_id(mant8->id);
+	norm_mant_sh->add_id(builder.makeUintConstant(7));
+	impl.add(norm_mant_sh);
+
+	auto *norm_body = impl.allocate(spv::OpBitwiseOr, u32_type);
+	norm_body->add_id(norm_exp_sh->id);
+	norm_body->add_id(norm_mant_sh->id);
+	impl.add(norm_body);
+
+	/* Subnormal E4M3FN (mant8 in 1..7 -> exact FP16 normals 1/512..7/512). */
+	auto *lead = impl.allocate(spv::OpExtInst, u32_type);
+	lead->add_id(impl.glsl_std450_ext);
+	lead->add_literal(GLSLstd450FindUMsb);
+	lead->add_id(mant8->id);
+	impl.add(lead);
+
+	auto *sub_exp_add = impl.allocate(spv::OpIAdd, u32_type);
+	sub_exp_add->add_id(lead->id);
+	sub_exp_add->add_id(builder.makeUintConstant(6));
+	impl.add(sub_exp_add);
+
+	auto *sub_exp_sh = impl.allocate(spv::OpShiftLeftLogical, u32_type);
+	sub_exp_sh->add_id(sub_exp_add->id);
+	sub_exp_sh->add_id(builder.makeUintConstant(10));
+	impl.add(sub_exp_sh);
+
+	auto *sub_shift = impl.allocate(spv::OpISub, u32_type);
+	sub_shift->add_id(builder.makeUintConstant(10));
+	sub_shift->add_id(lead->id);
+	impl.add(sub_shift);
+
+	auto *sub_mant_sh = impl.allocate(spv::OpShiftLeftLogical, u32_type);
+	sub_mant_sh->add_id(mant8->id);
+	sub_mant_sh->add_id(sub_shift->id);
+	impl.add(sub_mant_sh);
+
+	auto *sub_mant = impl.allocate(spv::OpBitwiseAnd, u32_type);
+	sub_mant->add_id(sub_mant_sh->id);
+	sub_mant->add_id(builder.makeUintConstant(0x3FFu));
+	impl.add(sub_mant);
+
+	auto *sub_nz = impl.allocate(spv::OpBitwiseOr, u32_type);
+	sub_nz->add_id(sub_exp_sh->id);
+	sub_nz->add_id(sub_mant->id);
+	impl.add(sub_nz);
+
+	auto *mant_is_zero = impl.allocate(spv::OpIEqual, bool_type);
+	mant_is_zero->add_id(mant8->id);
+	mant_is_zero->add_id(builder.makeUintConstant(0));
+	impl.add(mant_is_zero);
+
+	auto *sub_body = impl.allocate(spv::OpSelect, u32_type);
+	sub_body->add_id(mant_is_zero->id);
+	sub_body->add_id(builder.makeUintConstant(0));
+	sub_body->add_id(sub_nz->id);
+	impl.add(sub_body);
+
+	auto *exp_is_zero = impl.allocate(spv::OpIEqual, bool_type);
+	exp_is_zero->add_id(exp8->id);
+	exp_is_zero->add_id(builder.makeUintConstant(0));
+	impl.add(exp_is_zero);
+
+	auto *fin_body = impl.allocate(spv::OpSelect, u32_type);
+	fin_body->add_id(exp_is_zero->id);
+	fin_body->add_id(sub_body->id);
+	fin_body->add_id(norm_body->id);
+	impl.add(fin_body);
+
+	auto *is_nan = impl.allocate(spv::OpIEqual, bool_type);
+	is_nan->add_id(abs8->id);
+	is_nan->add_id(builder.makeUintConstant(0x7Fu));
+	impl.add(is_nan);
+
+	auto *body = impl.allocate(spv::OpSelect, u32_type);
+	body->add_id(is_nan->id);
+	body->add_id(builder.makeUintConstant(0x7E00u));
+	body->add_id(fin_body->id);
+	impl.add(body);
+
+	auto *h32 = impl.allocate(spv::OpBitwiseOr, u32_type);
+	h32->add_id(sign_h->id);
+	h32->add_id(body->id);
+	impl.add(h32);
+
+	auto *h16 = impl.allocate(spv::OpUConvert, u16_type);
+	h16->add_id(h32->id);
+	impl.add(h16);
+
+	auto *bc = impl.allocate(spv::OpBitcast, f16_type);
+	bc->add_id(h16->id);
+	impl.add(bc);
+	return bc->id;
+}
+
+/* Bit-exact ALU F16 -> FP8 (E4M3FN / E5M2) encoder with RTNE, subnormals, signed zero, and
+ * IEEE/OCP special values (impl.allocate mode). Emits zero OpTypeFloat 8. */
+static spv::Id emit_f16_to_fp8(Converter::Impl &impl, spv::Id f16_id, LinAlgComponentType fp8_comp)
+{
+	auto &builder = impl.builder();
+	spv::Id u32_type = builder.makeUintType(32);
+	spv::Id u16_type = builder.makeUintType(16);
+	spv::Id u8_type = builder.makeUintType(8);
+	spv::Id bool_type = builder.makeBoolType();
+
+	auto *bits16 = impl.allocate(spv::OpBitcast, u16_type);
+	bits16->add_id(f16_id);
+	impl.add(bits16);
+
+	auto *bits = impl.allocate(spv::OpUConvert, u32_type);
+	bits->add_id(bits16->id);
+	impl.add(bits);
+
+	auto *sign_sh = impl.allocate(spv::OpShiftRightLogical, u32_type);
+	sign_sh->add_id(bits->id);
+	sign_sh->add_id(builder.makeUintConstant(8));
+	impl.add(sign_sh);
+
+	auto *sign = impl.allocate(spv::OpBitwiseAnd, u32_type);
+	sign->add_id(sign_sh->id);
+	sign->add_id(builder.makeUintConstant(0x80u));
+	impl.add(sign);
+
+	auto *abs16 = impl.allocate(spv::OpBitwiseAnd, u32_type);
+	abs16->add_id(bits->id);
+	abs16->add_id(builder.makeUintConstant(0x7FFFu));
+	impl.add(abs16);
+
+	spv::Id mag_id = 0;
+	if (fp8_comp == LinAlgComponentType::F8_E5M2)
+	{
+		/* E5M2: round_bias = 0x7F + ((abs16 >> 8) & 1), rounded = (abs16 + round_bias) >> 8. */
+		auto *q = impl.allocate(spv::OpShiftRightLogical, u32_type);
+		q->add_id(abs16->id);
+		q->add_id(builder.makeUintConstant(8));
+		impl.add(q);
+
+		auto *lsb = impl.allocate(spv::OpBitwiseAnd, u32_type);
+		lsb->add_id(q->id);
+		lsb->add_id(builder.makeUintConstant(1));
+		impl.add(lsb);
+
+		auto *bias = impl.allocate(spv::OpIAdd, u32_type);
+		bias->add_id(builder.makeUintConstant(0x7Fu));
+		bias->add_id(lsb->id);
+		impl.add(bias);
+
+		auto *sum = impl.allocate(spv::OpIAdd, u32_type);
+		sum->add_id(abs16->id);
+		sum->add_id(bias->id);
+		impl.add(sum);
+
+		auto *rounded = impl.allocate(spv::OpShiftRightLogical, u32_type);
+		rounded->add_id(sum->id);
+		rounded->add_id(builder.makeUintConstant(8));
+		impl.add(rounded);
+
+		auto *is_inf = impl.allocate(spv::OpIEqual, bool_type);
+		is_inf->add_id(abs16->id);
+		is_inf->add_id(builder.makeUintConstant(0x7C00u));
+		impl.add(is_inf);
+
+		auto *is_nan = impl.allocate(spv::OpUGreaterThan, bool_type);
+		is_nan->add_id(abs16->id);
+		is_nan->add_id(builder.makeUintConstant(0x7C00u));
+		impl.add(is_nan);
+
+		auto *fin_or_inf = impl.allocate(spv::OpSelect, u32_type);
+		fin_or_inf->add_id(is_inf->id);
+		fin_or_inf->add_id(builder.makeUintConstant(0x7Cu));
+		fin_or_inf->add_id(rounded->id);
+		impl.add(fin_or_inf);
+
+		auto *sel = impl.allocate(spv::OpSelect, u32_type);
+		sel->add_id(is_nan->id);
+		sel->add_id(builder.makeUintConstant(0x7Eu));
+		sel->add_id(fin_or_inf->id);
+		impl.add(sel);
+		mag_id = sel->id;
+	}
+	else
+	{
+		/* E4M3FN: normal range [0x2400..0x5F40], subnormal range (0x1400..0x2400),
+		 * underflow <= 0x1400 -> 0, overflow/Inf/NaN > 0x5F40 -> 0x7F (qNaN). */
+		auto *exp16 = impl.allocate(spv::OpShiftRightLogical, u32_type);
+		exp16->add_id(abs16->id);
+		exp16->add_id(builder.makeUintConstant(10));
+		impl.add(exp16);
+
+		auto *mant16 = impl.allocate(spv::OpBitwiseAnd, u32_type);
+		mant16->add_id(abs16->id);
+		mant16->add_id(builder.makeUintConstant(0x3FFu));
+		impl.add(mant16);
+
+		/* Normal E4M3FN RTNE. */
+		auto *raw = impl.allocate(spv::OpISub, u32_type);
+		raw->add_id(abs16->id);
+		raw->add_id(builder.makeUintConstant(0x2000u));
+		impl.add(raw);
+
+		auto *nq = impl.allocate(spv::OpShiftRightLogical, u32_type);
+		nq->add_id(raw->id);
+		nq->add_id(builder.makeUintConstant(7));
+		impl.add(nq);
+
+		auto *nlsb = impl.allocate(spv::OpBitwiseAnd, u32_type);
+		nlsb->add_id(nq->id);
+		nlsb->add_id(builder.makeUintConstant(1));
+		impl.add(nlsb);
+
+		auto *nbias = impl.allocate(spv::OpIAdd, u32_type);
+		nbias->add_id(builder.makeUintConstant(0x3Fu));
+		nbias->add_id(nlsb->id);
+		impl.add(nbias);
+
+		auto *nsum = impl.allocate(spv::OpIAdd, u32_type);
+		nsum->add_id(raw->id);
+		nsum->add_id(nbias->id);
+		impl.add(nsum);
+
+		auto *norm_res = impl.allocate(spv::OpShiftRightLogical, u32_type);
+		norm_res->add_id(nsum->id);
+		norm_res->add_id(builder.makeUintConstant(7));
+		impl.add(norm_res);
+
+		/* Subnormal E4M3FN RTNE (exp16 in 5..8 -> shift = 16 - exp16 in 8..11). */
+		auto *sig = impl.allocate(spv::OpBitwiseOr, u32_type);
+		sig->add_id(mant16->id);
+		sig->add_id(builder.makeUintConstant(0x400u));
+		impl.add(sig);
+
+		auto *exp_lt5 = impl.allocate(spv::OpULessThan, bool_type);
+		exp_lt5->add_id(exp16->id);
+		exp_lt5->add_id(builder.makeUintConstant(5));
+		impl.add(exp_lt5);
+
+		auto *exp_gt8 = impl.allocate(spv::OpUGreaterThan, bool_type);
+		exp_gt8->add_id(exp16->id);
+		exp_gt8->add_id(builder.makeUintConstant(8));
+		impl.add(exp_gt8);
+
+		auto *shift_oob = impl.allocate(spv::OpLogicalOr, bool_type);
+		shift_oob->add_id(exp_lt5->id);
+		shift_oob->add_id(exp_gt8->id);
+		impl.add(shift_oob);
+
+		auto *raw_shift = impl.allocate(spv::OpISub, u32_type);
+		raw_shift->add_id(builder.makeUintConstant(16));
+		raw_shift->add_id(exp16->id);
+		impl.add(raw_shift);
+
+		auto *safe_shift = impl.allocate(spv::OpSelect, u32_type);
+		safe_shift->add_id(shift_oob->id);
+		safe_shift->add_id(builder.makeUintConstant(11));
+		safe_shift->add_id(raw_shift->id);
+		impl.add(safe_shift);
+
+		auto *sq = impl.allocate(spv::OpShiftRightLogical, u32_type);
+		sq->add_id(sig->id);
+		sq->add_id(safe_shift->id);
+		impl.add(sq);
+
+		auto *one_sh = impl.allocate(spv::OpShiftLeftLogical, u32_type);
+		one_sh->add_id(builder.makeUintConstant(1));
+		one_sh->add_id(safe_shift->id);
+		impl.add(one_sh);
+
+		auto *rem_mask = impl.allocate(spv::OpISub, u32_type);
+		rem_mask->add_id(one_sh->id);
+		rem_mask->add_id(builder.makeUintConstant(1));
+		impl.add(rem_mask);
+
+		auto *half = impl.allocate(spv::OpShiftRightLogical, u32_type);
+		half->add_id(one_sh->id);
+		half->add_id(builder.makeUintConstant(1));
+		impl.add(half);
+
+		auto *rem = impl.allocate(spv::OpBitwiseAnd, u32_type);
+		rem->add_id(sig->id);
+		rem->add_id(rem_mask->id);
+		impl.add(rem);
+
+		auto *gt_half = impl.allocate(spv::OpUGreaterThan, bool_type);
+		gt_half->add_id(rem->id);
+		gt_half->add_id(half->id);
+		impl.add(gt_half);
+
+		auto *eq_half = impl.allocate(spv::OpIEqual, bool_type);
+		eq_half->add_id(rem->id);
+		eq_half->add_id(half->id);
+		impl.add(eq_half);
+
+		auto *sq_lsb = impl.allocate(spv::OpBitwiseAnd, u32_type);
+		sq_lsb->add_id(sq->id);
+		sq_lsb->add_id(builder.makeUintConstant(1));
+		impl.add(sq_lsb);
+
+		auto *sq_odd = impl.allocate(spv::OpINotEqual, bool_type);
+		sq_odd->add_id(sq_lsb->id);
+		sq_odd->add_id(builder.makeUintConstant(0));
+		impl.add(sq_odd);
+
+		auto *tie_up = impl.allocate(spv::OpLogicalAnd, bool_type);
+		tie_up->add_id(eq_half->id);
+		tie_up->add_id(sq_odd->id);
+		impl.add(tie_up);
+
+		auto *round_up = impl.allocate(spv::OpLogicalOr, bool_type);
+		round_up->add_id(gt_half->id);
+		round_up->add_id(tie_up->id);
+		impl.add(round_up);
+
+		auto *inc = impl.allocate(spv::OpSelect, u32_type);
+		inc->add_id(round_up->id);
+		inc->add_id(builder.makeUintConstant(1));
+		inc->add_id(builder.makeUintConstant(0));
+		impl.add(inc);
+
+		auto *sub_nz = impl.allocate(spv::OpIAdd, u32_type);
+		sub_nz->add_id(sq->id);
+		sub_nz->add_id(inc->id);
+		impl.add(sub_nz);
+
+		auto *is_under = impl.allocate(spv::OpULessThanEqual, bool_type);
+		is_under->add_id(abs16->id);
+		is_under->add_id(builder.makeUintConstant(0x1400u));
+		impl.add(is_under);
+
+		auto *sub_res = impl.allocate(spv::OpSelect, u32_type);
+		sub_res->add_id(is_under->id);
+		sub_res->add_id(builder.makeUintConstant(0));
+		sub_res->add_id(sub_nz->id);
+		impl.add(sub_res);
+
+		auto *is_sub = impl.allocate(spv::OpULessThan, bool_type);
+		is_sub->add_id(abs16->id);
+		is_sub->add_id(builder.makeUintConstant(0x2400u));
+		impl.add(is_sub);
+
+		auto *fin_mag = impl.allocate(spv::OpSelect, u32_type);
+		fin_mag->add_id(is_sub->id);
+		fin_mag->add_id(sub_res->id);
+		fin_mag->add_id(norm_res->id);
+		impl.add(fin_mag);
+
+		auto *is_over_or_nan = impl.allocate(spv::OpUGreaterThan, bool_type);
+		is_over_or_nan->add_id(abs16->id);
+		is_over_or_nan->add_id(builder.makeUintConstant(0x5F40u));
+		impl.add(is_over_or_nan);
+
+		auto *sel = impl.allocate(spv::OpSelect, u32_type);
+		sel->add_id(is_over_or_nan->id);
+		sel->add_id(builder.makeUintConstant(0x7Fu));
+		sel->add_id(fin_mag->id);
+		impl.add(sel);
+		mag_id = sel->id;
+	}
+
+	auto *out32 = impl.allocate(spv::OpBitwiseOr, u32_type);
+	out32->add_id(sign->id);
+	out32->add_id(mag_id);
+	impl.add(out32);
+
+	auto *out8 = impl.allocate(spv::OpUConvert, u8_type);
+	out8->add_id(out32->id);
+	impl.add(out8);
+	return out8->id;
+}
+
 /* Converts one scalar SSA value between two LinAlgComponentType SPIR-V scalar types. */
 static spv::Id convert_linalg_scalar_comp(Converter::Impl &impl, spv::Id src_id,
                                           LinAlgComponentType src_comp,
@@ -2917,6 +3368,22 @@ static spv::Id convert_linalg_scalar_comp(Converter::Impl &impl, spv::Id src_id,
 {
 	if (src_comp == dst_comp)
 		return src_id;
+
+	if (linalg_use_alu_fp8(impl, src_comp))
+	{
+		spv::Id f16_id = emit_fp8_to_f16(impl, src_id, src_comp);
+		if (!f16_id)
+			return 0;
+		return convert_linalg_scalar_comp(impl, f16_id, LinAlgComponentType::F16, dst_comp);
+	}
+
+	if (linalg_use_alu_fp8(impl, dst_comp))
+	{
+		spv::Id f16_id = convert_linalg_scalar_comp(impl, src_id, src_comp, LinAlgComponentType::F16);
+		if (!f16_id)
+			return 0;
+		return emit_f16_to_fp8(impl, f16_id, dst_comp);
+	}
 
 	spv::Id dst_type_id = get_linalg_scalar_type_id(impl, uint32_t(dst_comp));
 	if (!dst_type_id)
@@ -3029,11 +3496,12 @@ static bool unpack_linalg_vector(Converter::Impl &impl, const llvm::Value *vec_v
 	auto *vt = llvm::cast<llvm::VectorType>(vec_val->getType());
 	const llvm::Type *lane_llvm_ty = vt->getVectorElementType();
 	spv::Id lane_spv_ty = impl.get_type_id(lane_llvm_ty);
-	spv::Id comp_spv_ty = get_linalg_scalar_type_id(impl, uint32_t(interp_comp));
+	auto &builder = impl.builder();
+	bool alu_fp8 = linalg_use_alu_fp8(impl, interp_comp);
+	spv::Id comp_spv_ty = alu_fp8 ? builder.makeUintType(8) : get_linalg_scalar_type_id(impl, uint32_t(interp_comp));
 	if (!lane_spv_ty || !comp_spv_ty)
 		return false;
 
-	auto &builder = impl.builder();
 	spv::Id vec_id = impl.get_id_for_value(vec_val);
 	out_scalars.clear();
 	out_scalars.reserve(logical_n);
@@ -3064,10 +3532,25 @@ static bool unpack_linalg_vector(Converter::Impl &impl, const llvm::Value *vec_v
 					impl.add(narrow);
 					cur = narrow->id;
 				}
-				auto *cast = impl.allocate(spv::OpBitcast, comp_spv_ty);
-				cast->add_id(cur);
-				impl.add(cast);
-				elem_id = cast->id;
+				if (raw_u_ty != comp_spv_ty)
+				{
+					auto *cast = impl.allocate(spv::OpBitcast, comp_spv_ty);
+					cast->add_id(cur);
+					impl.add(cast);
+					elem_id = cast->id;
+				}
+				else
+				{
+					elem_id = cur;
+				}
+			}
+			else if (alu_fp8)
+			{
+				spv::Id f16_val = convert_dxil_scalar_to_linalg_component(
+				    impl, ext->id, lane_llvm_ty, interp_signed, LinAlgComponentType::F16);
+				if (!f16_val)
+					return false;
+				elem_id = emit_f16_to_fp8(impl, f16_val, interp_comp);
 			}
 			else
 			{
@@ -3137,6 +3620,7 @@ static spv::Id pack_linalg_vector(Converter::Impl &impl, const Vector<spv::Id> &
 		return 0;
 
 	auto &builder = impl.builder();
+	bool alu_fp8 = linalg_use_alu_fp8(impl, dst_comp);
 	Vector<spv::Id> lane_ids;
 	lane_ids.reserve(vt->getVectorNumElements());
 
@@ -3151,10 +3635,17 @@ static spv::Id pack_linalg_vector(Converter::Impl &impl, const Vector<spv::Id> &
 			{
 				unsigned comp_bits = linalg_component_byte_size(dst_comp) * 8;
 				spv::Id raw_u_ty = builder.makeUintType(int(comp_bits));
-				auto *cast = impl.allocate(spv::OpBitcast, raw_u_ty);
-				cast->add_id(scalars[i]);
-				impl.add(cast);
-				out_lane = cast->id;
+				if (alu_fp8)
+				{
+					out_lane = scalars[i];
+				}
+				else
+				{
+					auto *cast = impl.allocate(spv::OpBitcast, raw_u_ty);
+					cast->add_id(scalars[i]);
+					impl.add(cast);
+					out_lane = cast->id;
+				}
 				if (raw_u_ty != lane_spv_ty)
 				{
 					auto *widen = impl.allocate(spv::OpUConvert, lane_spv_ty);
@@ -3162,6 +3653,13 @@ static spv::Id pack_linalg_vector(Converter::Impl &impl, const Vector<spv::Id> &
 					impl.add(widen);
 					out_lane = widen->id;
 				}
+			}
+			else if (alu_fp8)
+			{
+				spv::Id f16_val = emit_fp8_to_f16(impl, scalars[i], dst_comp);
+				if (!f16_val)
+					return 0;
+				out_lane = convert_linalg_component_to_dxil_scalar(impl, f16_val, LinAlgComponentType::F16, lane_llvm_ty);
 			}
 			else
 			{
@@ -3177,7 +3675,7 @@ static spv::Id pack_linalg_vector(Converter::Impl &impl, const Vector<spv::Id> &
 		unsigned elem_bits = 32u / elems_per_lane;
 		spv::Id u32_type = builder.makeUintType(32);
 		spv::Id raw_u_type = builder.makeUintType(int(elem_bits));
-		spv::Id comp_spv_ty = get_linalg_scalar_type_id(impl, uint32_t(dst_comp));
+		spv::Id comp_spv_ty = alu_fp8 ? raw_u_type : get_linalg_scalar_type_id(impl, uint32_t(dst_comp));
 		uint32_t num_lanes = vt->getVectorNumElements();
 
 		for (uint32_t lane = 0; lane < num_lanes; lane++)
@@ -3228,7 +3726,8 @@ static spv::Id load_linalg_raw_element(Converter::Impl &impl,
 {
 	auto &builder = impl.builder();
 	spv::Id u32_type = builder.makeUintType(32);
-	spv::Id target_type = get_linalg_scalar_type_id(impl, uint32_t(comp));
+	spv::Id target_type = linalg_use_alu_fp8(impl, comp) ? builder.makeUintType(8)
+	                                                    : get_linalg_scalar_type_id(impl, uint32_t(comp));
 	uint32_t elem_bytes = linalg_component_byte_size(comp);
 	if (!target_type || elem_bytes == 0)
 		return 0;
@@ -4569,6 +5068,141 @@ static bool emit_linalg_accumulate_to_memory(Converter::Impl &impl, const llvm::
 	return true;
 }
 
+/* Bit-exact ALU FP8 (E4M3FN / E5M2) -> F16 decoder (SpvBuilder mode for loop helpers).
+ * Emits zero OpTypeFloat 8 or CapabilityFloat8EXT. */
+static spv::Id builder_emit_fp8_to_f16(Converter::Impl &impl, spv::Id byte_u8_id, LinAlgComponentType fp8_comp)
+{
+	auto &builder = impl.builder();
+	spv::Id u32_type = builder.makeUintType(32);
+	spv::Id u16_type = builder.makeUintType(16);
+	spv::Id f16_type = builder.makeFloatType(16);
+
+	auto *v_op = builder.addInstruction(u32_type, spv::OpUConvert);
+	v_op->addIdOperand(byte_u8_id);
+	spv::Id v = v_op->getResultId();
+
+	if (fp8_comp == LinAlgComponentType::F8_E5M2)
+	{
+		auto *sh = builder.addInstruction(u32_type, spv::OpShiftLeftLogical);
+		sh->addIdOperand(v);
+		sh->addIdOperand(builder.makeUintConstant(8));
+
+		auto *h16 = builder.addInstruction(u16_type, spv::OpUConvert);
+		h16->addIdOperand(sh->getResultId());
+
+		auto *bc = builder.addInstruction(f16_type, spv::OpBitcast);
+		bc->addIdOperand(h16->getResultId());
+		return bc->getResultId();
+	}
+
+	spv::Id bool_type = builder.makeBoolType();
+	if (!impl.glsl_std450_ext)
+		impl.glsl_std450_ext = builder.import("GLSL.std.450");
+
+	auto *sign_mask = builder.addInstruction(u32_type, spv::OpBitwiseAnd);
+	sign_mask->addIdOperand(v);
+	sign_mask->addIdOperand(builder.makeUintConstant(0x80u));
+
+	auto *sign_h = builder.addInstruction(u32_type, spv::OpShiftLeftLogical);
+	sign_h->addIdOperand(sign_mask->getResultId());
+	sign_h->addIdOperand(builder.makeUintConstant(8));
+
+	auto *abs8 = builder.addInstruction(u32_type, spv::OpBitwiseAnd);
+	abs8->addIdOperand(v);
+	abs8->addIdOperand(builder.makeUintConstant(0x7Fu));
+
+	auto *exp8 = builder.addInstruction(u32_type, spv::OpShiftRightLogical);
+	exp8->addIdOperand(abs8->getResultId());
+	exp8->addIdOperand(builder.makeUintConstant(3));
+
+	auto *mant8 = builder.addInstruction(u32_type, spv::OpBitwiseAnd);
+	mant8->addIdOperand(abs8->getResultId());
+	mant8->addIdOperand(builder.makeUintConstant(7u));
+
+	auto *norm_exp_add = builder.addInstruction(u32_type, spv::OpIAdd);
+	norm_exp_add->addIdOperand(exp8->getResultId());
+	norm_exp_add->addIdOperand(builder.makeUintConstant(8));
+
+	auto *norm_exp_sh = builder.addInstruction(u32_type, spv::OpShiftLeftLogical);
+	norm_exp_sh->addIdOperand(norm_exp_add->getResultId());
+	norm_exp_sh->addIdOperand(builder.makeUintConstant(10));
+
+	auto *norm_mant_sh = builder.addInstruction(u32_type, spv::OpShiftLeftLogical);
+	norm_mant_sh->addIdOperand(mant8->getResultId());
+	norm_mant_sh->addIdOperand(builder.makeUintConstant(7));
+
+	auto *norm_body = builder.addInstruction(u32_type, spv::OpBitwiseOr);
+	norm_body->addIdOperand(norm_exp_sh->getResultId());
+	norm_body->addIdOperand(norm_mant_sh->getResultId());
+
+	auto *lead = builder.addInstruction(u32_type, spv::OpExtInst);
+	lead->addIdOperand(impl.glsl_std450_ext);
+	lead->addImmediateOperand(GLSLstd450FindUMsb);
+	lead->addIdOperand(mant8->getResultId());
+
+	auto *sub_exp_add = builder.addInstruction(u32_type, spv::OpIAdd);
+	sub_exp_add->addIdOperand(lead->getResultId());
+	sub_exp_add->addIdOperand(builder.makeUintConstant(6));
+
+	auto *sub_exp_sh = builder.addInstruction(u32_type, spv::OpShiftLeftLogical);
+	sub_exp_sh->addIdOperand(sub_exp_add->getResultId());
+	sub_exp_sh->addIdOperand(builder.makeUintConstant(10));
+
+	auto *sub_shift = builder.addInstruction(u32_type, spv::OpISub);
+	sub_shift->addIdOperand(builder.makeUintConstant(10));
+	sub_shift->addIdOperand(lead->getResultId());
+
+	auto *sub_mant_sh = builder.addInstruction(u32_type, spv::OpShiftLeftLogical);
+	sub_mant_sh->addIdOperand(mant8->getResultId());
+	sub_mant_sh->addIdOperand(sub_shift->getResultId());
+
+	auto *sub_mant = builder.addInstruction(u32_type, spv::OpBitwiseAnd);
+	sub_mant->addIdOperand(sub_mant_sh->getResultId());
+	sub_mant->addIdOperand(builder.makeUintConstant(0x3FFu));
+
+	auto *sub_nz = builder.addInstruction(u32_type, spv::OpBitwiseOr);
+	sub_nz->addIdOperand(sub_exp_sh->getResultId());
+	sub_nz->addIdOperand(sub_mant->getResultId());
+
+	auto *mant_is_zero = builder.addInstruction(bool_type, spv::OpIEqual);
+	mant_is_zero->addIdOperand(mant8->getResultId());
+	mant_is_zero->addIdOperand(builder.makeUintConstant(0));
+
+	auto *sub_body = builder.addInstruction(u32_type, spv::OpSelect);
+	sub_body->addIdOperand(mant_is_zero->getResultId());
+	sub_body->addIdOperand(builder.makeUintConstant(0));
+	sub_body->addIdOperand(sub_nz->getResultId());
+
+	auto *exp_is_zero = builder.addInstruction(bool_type, spv::OpIEqual);
+	exp_is_zero->addIdOperand(exp8->getResultId());
+	exp_is_zero->addIdOperand(builder.makeUintConstant(0));
+
+	auto *fin_body = builder.addInstruction(u32_type, spv::OpSelect);
+	fin_body->addIdOperand(exp_is_zero->getResultId());
+	fin_body->addIdOperand(sub_body->getResultId());
+	fin_body->addIdOperand(norm_body->getResultId());
+
+	auto *is_nan = builder.addInstruction(bool_type, spv::OpIEqual);
+	is_nan->addIdOperand(abs8->getResultId());
+	is_nan->addIdOperand(builder.makeUintConstant(0x7Fu));
+
+	auto *body = builder.addInstruction(u32_type, spv::OpSelect);
+	body->addIdOperand(is_nan->getResultId());
+	body->addIdOperand(builder.makeUintConstant(0x7E00u));
+	body->addIdOperand(fin_body->getResultId());
+
+	auto *h32 = builder.addInstruction(u32_type, spv::OpBitwiseOr);
+	h32->addIdOperand(sign_h->getResultId());
+	h32->addIdOperand(body->getResultId());
+
+	auto *h16 = builder.addInstruction(u16_type, spv::OpUConvert);
+	h16->addIdOperand(h32->getResultId());
+
+	auto *bc = builder.addInstruction(f16_type, spv::OpBitcast);
+	bc->addIdOperand(h16->getResultId());
+	return bc->getResultId();
+}
+
 /* SpvBuilder-mode scalar conversion helper for structured loop functions. */
 static spv::Id builder_convert_linalg_scalar_comp(Converter::Impl &impl, spv::Id src_id,
                                                   LinAlgComponentType src_comp,
@@ -4576,6 +5210,14 @@ static spv::Id builder_convert_linalg_scalar_comp(Converter::Impl &impl, spv::Id
 {
 	if (src_comp == dst_comp)
 		return src_id;
+
+	if (linalg_use_alu_fp8(impl, src_comp))
+	{
+		spv::Id f16_id = builder_emit_fp8_to_f16(impl, src_id, src_comp);
+		if (!f16_id)
+			return 0;
+		return builder_convert_linalg_scalar_comp(impl, f16_id, LinAlgComponentType::F16, dst_comp);
+	}
 
 	spv::Id dst_type_id = get_linalg_scalar_type_id(impl, uint32_t(dst_comp));
 	if (!dst_type_id)
@@ -4670,7 +5312,8 @@ static spv::Id builder_load_linalg_raw_element(Converter::Impl &impl,
 {
 	auto &builder = impl.builder();
 	spv::Id u32_type = builder.makeUintType(32);
-	spv::Id target_type = get_linalg_scalar_type_id(impl, uint32_t(comp));
+	spv::Id target_type = linalg_use_alu_fp8(impl, comp) ? builder.makeUintType(8)
+	                                                    : get_linalg_scalar_type_id(impl, uint32_t(comp));
 	uint32_t elem_bytes = linalg_component_byte_size(comp);
 	if (!target_type || elem_bytes == 0)
 		return 0;
@@ -4852,8 +5495,8 @@ static bool emit_linalg_mat_vec_mul(Converter::Impl &impl, const llvm::CallInst 
 
 	bool mat_is_i8_u8 = (mat_comp == LinAlgComponentType::I8 || mat_comp == LinAlgComponentType::U8);
 	bool in_is_i8_u8 = (in_comp == LinAlgComponentType::I8 || in_comp == LinAlgComponentType::U8);
-	bool mat_is_f16 = (mat_comp == LinAlgComponentType::F16);
-	bool in_is_f16 = (in_comp == LinAlgComponentType::F16);
+	bool mat_is_f16 = (mat_comp == LinAlgComponentType::F16 || linalg_use_alu_fp8(impl, mat_comp));
+	bool in_is_f16 = (in_comp == LinAlgComponentType::F16 || linalg_use_alu_fp8(impl, in_comp));
 
 	LinAlgMatVecDotMode dot_mode = LinAlgMatVecDotMode::Scalar;
 	LinAlgComponentType acc_comp;
@@ -5002,14 +5645,21 @@ static bool emit_linalg_mat_vec_mul(Converter::Impl &impl, const llvm::CallInst 
 		Vector<spv::Id> in_raw;
 		if (!unpack_linalg_vector(impl, in_vec_val, in_comp, view.mat.cols, in_raw))
 			return false;
+		Vector<spv::Id> in_f16(view.mat.cols);
+		for (uint32_t k = 0; k < view.mat.cols; k++)
+		{
+			in_f16[k] = convert_linalg_scalar_comp(impl, in_raw[k], in_comp, LinAlgComponentType::F16);
+			if (!in_f16[k])
+				return false;
+		}
 		uint32_t k2 = (view.mat.cols + 1u) / 2u;
 		in_pairs_f16x2.resize(k2);
 		in_packed_u32.resize(k2);
 		spv::Id zero_f16 = builder.makeNullConstant(f16_type);
 		for (uint32_t g = 0; g < k2; g++)
 		{
-			spv::Id lo = in_raw[g * 2u];
-			spv::Id hi = (g * 2u + 1u < view.mat.cols) ? in_raw[g * 2u + 1u] : zero_f16;
+			spv::Id lo = in_f16[g * 2u];
+			spv::Id hi = (g * 2u + 1u < view.mat.cols) ? in_f16[g * 2u + 1u] : zero_f16;
 			auto *pair = impl.allocate(spv::OpCompositeConstruct, f16x2_type);
 			pair->add_id(lo);
 			pair->add_id(hi);
@@ -5214,7 +5864,7 @@ static bool emit_linalg_mat_vec_mul(Converter::Impl &impl, const llvm::CallInst 
 					uint32_t k0 = g * 2u;
 					bool has_hi = (k0 + 1u < view.mat.cols);
 					spv::Id mat_pair = 0;
-					if (has_hi && !is_col_major && view.stride_aligned4)
+					if (has_hi && mat_comp == LinAlgComponentType::F16 && !is_col_major && view.stride_aligned4)
 					{
 						spv::Id w = load_linalg_u32_word(impl, meta, handle_id, emit_unrolled_addr(r, k0));
 						if (!w)
@@ -5226,13 +5876,20 @@ static bool emit_linalg_mat_vec_mul(Converter::Impl &impl, const llvm::CallInst 
 					}
 					else
 					{
-						spv::Id m0 = load_linalg_raw_element(impl, meta, handle_id, emit_unrolled_addr(r, k0), mat_comp);
+						spv::Id m0_raw = load_linalg_raw_element(impl, meta, handle_id, emit_unrolled_addr(r, k0), mat_comp);
+						if (!m0_raw)
+							return false;
+						spv::Id m0 = convert_linalg_scalar_comp(impl, m0_raw, mat_comp, LinAlgComponentType::F16);
 						if (!m0)
 							return false;
 						spv::Id m1 = zero_f16;
 						if (has_hi)
 						{
-							m1 = load_linalg_raw_element(impl, meta, handle_id, emit_unrolled_addr(r, k0 + 1u), mat_comp);
+							spv::Id m1_raw =
+							    load_linalg_raw_element(impl, meta, handle_id, emit_unrolled_addr(r, k0 + 1u), mat_comp);
+							if (!m1_raw)
+								return false;
+							m1 = convert_linalg_scalar_comp(impl, m1_raw, mat_comp, LinAlgComponentType::F16);
 							if (!m1)
 								return false;
 						}
@@ -5539,7 +6196,7 @@ static bool emit_linalg_mat_vec_mul(Converter::Impl &impl, const llvm::CallInst 
 			k0->addIdOperand(builder.makeUintConstant(1));
 
 			spv::Id mat_pair = 0;
-			if (!is_col_major && view.stride_aligned4)
+			if (mat_comp == LinAlgComponentType::F16 && !is_col_major && view.stride_aligned4)
 			{
 				spv::Id w = builder_load_linalg_u32_word(
 				    impl, buf.is_ssbo, p_buf, emit_builder_addr(phi_r->getResultId(), k0->getResultId()));
@@ -5549,13 +6206,20 @@ static bool emit_linalg_mat_vec_mul(Converter::Impl &impl, const llvm::CallInst 
 			}
 			else
 			{
-				spv::Id m0 = builder_load_linalg_raw_element(
+				spv::Id m0_raw = builder_load_linalg_raw_element(
 				    impl, buf.is_ssbo, p_buf, emit_builder_addr(phi_r->getResultId(), k0->getResultId()), mat_comp);
 				auto *k1 = builder.addInstruction(u32_type, spv::OpIAdd);
 				k1->addIdOperand(k0->getResultId());
 				k1->addIdOperand(builder.makeUintConstant(1));
-				spv::Id m1 = builder_load_linalg_raw_element(
+				spv::Id m1_raw = builder_load_linalg_raw_element(
 				    impl, buf.is_ssbo, p_buf, emit_builder_addr(phi_r->getResultId(), k1->getResultId()), mat_comp);
+				if (!m0_raw || !m1_raw)
+				{
+					builder.setBuildPoint(saved_build_point);
+					return false;
+				}
+				spv::Id m0 = builder_convert_linalg_scalar_comp(impl, m0_raw, mat_comp, LinAlgComponentType::F16);
+				spv::Id m1 = builder_convert_linalg_scalar_comp(impl, m1_raw, mat_comp, LinAlgComponentType::F16);
 				if (!m0 || !m1)
 				{
 					builder.setBuildPoint(saved_build_point);
@@ -5689,9 +6353,15 @@ static bool emit_linalg_mat_vec_mul(Converter::Impl &impl, const llvm::CallInst 
 		else if (dot_mode == LinAlgMatVecDotMode::Float16Dot2F16 ||
 		         dot_mode == LinAlgMatVecDotMode::Float16Dot2F32)
 		{
-			spv::Id m0 = builder_load_linalg_raw_element(
+			spv::Id m0_raw = builder_load_linalg_raw_element(
 			    impl, buf.is_ssbo, p_buf,
 			    emit_builder_addr(phi_r->getResultId(), builder.makeUintConstant(k_tail_base)), mat_comp);
+			if (!m0_raw)
+			{
+				builder.setBuildPoint(saved_build_point);
+				return false;
+			}
+			spv::Id m0 = builder_convert_linalg_scalar_comp(impl, m0_raw, mat_comp, LinAlgComponentType::F16);
 			if (!m0)
 			{
 				builder.setBuildPoint(saved_build_point);
