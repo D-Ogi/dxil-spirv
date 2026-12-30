@@ -1379,8 +1379,9 @@ spv::Id SPIRVModule::Impl::build_node_coalesce_payload_offset(
 	auto *current_build_point = builder.getBuildPoint();
 	spv::Block *entry = nullptr;
 	spv::Id uint_type = builder.makeUintType(32);
+	spv::Id uint64_type = builder.makeUintType(64);
 	spv::Id uvec2_type = builder.makeVectorType(uint_type, 2);
-	auto *func = builder.makeFunctionEntry(spv::NoPrecision, uint_type,
+	auto *func = builder.makeFunctionEntry(spv::NoPrecision, uint64_type,
 	                                       "NodeCoalescePayloadOffset",
 	                                       { uint_type, uvec2_type },
 	                                       {}, &entry);
@@ -1405,16 +1406,20 @@ spv::Id SPIRVModule::Impl::build_node_coalesce_payload_offset(
 	builder.setBuildPoint(is_entry_block);
 	{
 		auto load = std::make_unique<spv::Instruction>(
-		    builder.getUniqueId(), uint_type, spv::OpLoad);
+		    builder.getUniqueId(), uint64_type, spv::OpLoad);
+		auto idx64 = std::make_unique<spv::Instruction>(
+		    builder.getUniqueId(), uint64_type, spv::OpUConvert);
 		auto mul = std::make_unique<spv::Instruction>(
-		    builder.getUniqueId(), uint_type, spv::OpIMul);
+		    builder.getUniqueId(), uint64_type, spv::OpIMul);
 
 		load->addIdOperand(private_stride_var_id);
+		idx64->addIdOperand(func->getParamId(0));
 		mul->addIdOperand(load->getResultId());
-		mul->addIdOperand(func->getParamId(0));
+		mul->addIdOperand(idx64->getResultId());
 
 		entry_result_id = mul->getResultId();
 		add_instruction(is_entry_block, std::move(load));
+		add_instruction(is_entry_block, std::move(idx64));
 		add_instruction(is_entry_block, std::move(mul));
 		builder.createBranch(merge);
 	}
@@ -1428,6 +1433,8 @@ spv::Id SPIRVModule::Impl::build_node_coalesce_payload_offset(
 		    spv::OpInBoundsAccessChain);
 		auto load = std::make_unique<spv::Instruction>(
 			builder.getUniqueId(), uint_type, spv::OpLoad);
+		auto conv = std::make_unique<spv::Instruction>(
+			builder.getUniqueId(), uint64_type, spv::OpUConvert);
 
 		bitcast->addIdOperand(func->getParamId(1));
 		chain->addIdOperand(bitcast->getResultId());
@@ -1436,16 +1443,18 @@ spv::Id SPIRVModule::Impl::build_node_coalesce_payload_offset(
 		load->addIdOperand(chain->getResultId());
 		load->addImmediateOperand(spv::MemoryAccessAlignedMask);
 		load->addImmediateOperand(sizeof(uint32_t));
-		node_result_id = load->getResultId();
+		conv->addIdOperand(load->getResultId());
+		node_result_id = conv->getResultId();
 		add_instruction(is_node_block, std::move(bitcast));
 		add_instruction(is_node_block, std::move(chain));
 		add_instruction(is_node_block, std::move(load));
+		add_instruction(is_node_block, std::move(conv));
 		builder.createBranch(merge);
 	}
 
 	builder.setBuildPoint(merge);
 
-	auto phi = std::make_unique<spv::Instruction>(builder.getUniqueId(), uint_type, spv::OpPhi);
+	auto phi = std::make_unique<spv::Instruction>(builder.getUniqueId(), uint64_type, spv::OpPhi);
 	phi->addIdOperand(entry_result_id);
 	phi->addIdOperand(is_entry_block->getId());
 	phi->addIdOperand(node_result_id);

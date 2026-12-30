@@ -7267,7 +7267,7 @@ bool Converter::Impl::emit_execution_modes_node_input()
 		node_input.private_bda_var_id = create_variable(
 			spv::StorageClassPrivate, u64_type_id, "NodeInputPayloadBDA");
 		node_input.private_stride_var_id = create_variable(
-			spv::StorageClassPrivate, u32_type_id, "NodeInputStride");
+			spv::StorageClassPrivate, u64_type_id, "NodeInputStride");
 	}
 
 	// We have to rewrite global IDs. Local invocation should remain intact.

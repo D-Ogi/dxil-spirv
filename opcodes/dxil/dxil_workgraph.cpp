@@ -165,16 +165,13 @@ static spv::Id emit_build_input_payload_offset(Converter::Impl &impl, const llvm
 	spv::Id ptr_offset_id =
 		emit_load_node_input_push_parameter(impl, NodePayloadStrideOrOffsetsBDA, builder.makeVectorType(u32_type, 2));
 
-	auto *call = impl.allocate(spv::OpFunctionCall, u32_type);
+	auto *call = impl.allocate(spv::OpFunctionCall, builder.makeUintType(64));
 	call->add_id(call_id);
 	call->add_id(add_op->id);
 	call->add_id(ptr_offset_id);
 	impl.add(call);
 
-	auto *conv_op = impl.allocate(spv::OpUConvert, builder.makeUintType(64));
-	conv_op->add_id(call->id);
-	impl.add(conv_op);
-	return conv_op->id;
+	return call->id;
 }
 
 bool emit_allocate_node_output_records(Converter::Impl &impl, const llvm::CallInst *inst)
@@ -756,15 +753,20 @@ static bool emit_payload_pointer_resolve(Converter::Impl &impl, spv::Id linear_n
 
 		spv::Id payload_offset_id;
 
-		// Entry points are linear. Read stride (this can be sourced from GPU buffer, so has to be a pointer).
+		// Entry points are linear. Read 64-bit stride (direct or from GPU input buffer)
+		// and multiply in 64-bit unsigned arithmetic so record_index * stride cannot wrap at 4 GiB.
 		if (is_entry_point)
 		{
-			auto *stride_load = impl.allocate(spv::OpLoad, u32_type);
+			auto *stride_load = impl.allocate(spv::OpLoad, u64_type);
 			stride_load->add_id(impl.node_input.private_stride_var_id);
 			impl.add(stride_load);
 
-			auto *payload_offset = impl.allocate(spv::OpIMul, u32_type);
-			payload_offset->add_id(linear_node_index_id);
+			auto *index_u64 = impl.allocate(spv::OpUConvert, u64_type);
+			index_u64->add_id(linear_node_index_id);
+			impl.add(index_u64);
+
+			auto *payload_offset = impl.allocate(spv::OpIMul, u64_type);
+			payload_offset->add_id(index_u64->id);
 			payload_offset->add_id(stride_load->id);
 			impl.add(payload_offset);
 
@@ -796,16 +798,16 @@ static bool emit_payload_pointer_resolve(Converter::Impl &impl, spv::Id linear_n
 			load_op->add_literal(sizeof(uint32_t));
 			impl.add(load_op);
 
-			payload_offset_id = load_op->id;
-		}
+			auto *upconv = impl.allocate(spv::OpUConvert, u64_type);
+			upconv->add_id(load_op->id);
+			impl.add(upconv);
 
-		auto *upconv = impl.allocate(spv::OpUConvert, u64_type);
-		upconv->add_id(payload_offset_id);
-		impl.add(upconv);
+			payload_offset_id = upconv->id;
+		}
 
 		auto *offset_payload = impl.allocate(spv::OpIAdd, u64_type);
 		offset_payload->add_id(payload_base->id);
-		offset_payload->add_id(upconv->id);
+		offset_payload->add_id(payload_offset_id);
 		impl.add(offset_payload);
 
 		auto *store_op = impl.allocate(spv::OpStore);
@@ -1425,14 +1427,13 @@ bool emit_workgraph_dispatcher(Converter::Impl &impl, CFGNodePool &pool, CFGNode
 			spv::Id uvec2_type = builder.makeVectorType(u32_type, 2);
 			spv::Id stride_base = emit_load_node_input_push_parameter(impl, NodePayloadStrideOrOffsetsBDA, uvec2_type);
 
-			auto *extracted = impl.allocate(spv::OpCompositeExtract, u32_type);
-			extracted->add_id(stride_base);
-			extracted->add_literal(0);
-			impl.add(extracted);
+			auto *stride_u64 = impl.allocate(spv::OpBitcast, u64_type);
+			stride_u64->add_id(stride_base);
+			impl.add(stride_u64);
 
 			store_op = impl.allocate(spv::OpStore);
 			store_op->add_id(impl.node_input.private_stride_var_id);
-			store_op->add_id(extracted->id);
+			store_op->add_id(stride_u64->id);
 			impl.add(store_op);
 
 			auto *masked_block = pool.create_node();
@@ -1463,23 +1464,23 @@ bool emit_workgraph_dispatcher(Converter::Impl &impl, CFGNodePool &pool, CFGNode
 				impl.add(store_op);
 			}
 
-			// Resolve stride pointer
+			// Resolve 64-bit stride pointer (D3D12_NODE_GPU_INPUT.Records.StrideInBytes is UINT64)
 			{
-				auto *cast_op = impl.allocate(spv::OpBitcast, impl.node_input.u32_ptr_type_id);
-				cast_op->add_id(stride_base);
+				auto *cast_op = impl.allocate(spv::OpConvertUToPtr, impl.node_input.u64_ptr_type_id);
+				cast_op->add_id(stride_u64->id);
 				impl.add(cast_op);
 
 				auto *chain_op = impl.allocate(spv::OpAccessChain,
 				                               builder.makePointer(spv::StorageClassPhysicalStorageBuffer,
-				                                                   u32_type));
+				                                                   u64_type));
 				chain_op->add_id(cast_op->id);
 				chain_op->add_id(builder.makeUintConstant(0));
 				impl.add(chain_op);
 
-				auto *load_op = impl.allocate(spv::OpLoad, u32_type);
+				auto *load_op = impl.allocate(spv::OpLoad, u64_type);
 				load_op->add_id(chain_op->id);
 				load_op->add_literal(spv::MemoryAccessAlignedMask);
-				load_op->add_literal(sizeof(uint32_t));
+				load_op->add_literal(sizeof(uint64_t));
 				impl.add(load_op);
 
 				store_op = impl.allocate(spv::OpStore);
