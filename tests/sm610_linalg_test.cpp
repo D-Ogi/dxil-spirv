@@ -1288,6 +1288,16 @@ static void test_hw_dot_f16_matvec()
 	      count_opcode(f32_loop.spirv, spv::OpFDot2MixAcc32VALVE) == 1 &&
 	      count_opcode(f32_loop.spirv, spv::OpFDot2MixAcc16VALVE) == 0);
 	check("matvec-dot-f16 [16x16 loop F16->F32]: spirv-val passes", validate_spirv("dot_f16_f32_16l", f32_loop.spirv));
+
+	auto f32_large = compile_fixture_ex(linalg_c3_large_matvec_16x16_dxil, sizeof(linalg_c3_large_matvec_16x16_dxil), dot_off);
+	check("matvec-f16-f32-no-int8: pure F16/F32 MatVec and Convert emit zero CapabilityInt8",
+	      f32_large.res == DXIL_SPV_SUCCESS &&
+	      !has_capability(f16_16.spirv, spv::CapabilityInt8) &&
+	      !has_capability(f16_off.spirv, spv::CapabilityInt8) &&
+	      !has_capability(f16_loop.spirv, spv::CapabilityInt8) &&
+	      !has_capability(f32_loop.spirv, spv::CapabilityInt8) &&
+	      !has_capability(f32_large.spirv, spv::CapabilityInt8) &&
+	      validate_spirv("f32_large_no_int8", f32_large.spirv));
 }
 
 static void test_alu_fp8_convert_and_matvec()

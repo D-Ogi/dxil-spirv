@@ -1442,12 +1442,17 @@ bool analyze_linalg_instruction(Converter::Impl &impl, const llvm::CallInst *ins
 			if (auto *tracking = find_linalg_access_tracking(impl, instruction->getOperand(1), false))
 			{
 				tracking->has_read = true;
-				tracking->add_accessed_vecsize(RawType::Integer, RawWidth::B8, 1);
 				LinAlgMatrixType mat = {};
 				if (parse_linalg_matrix_type_for_analysis(impl, instruction->getType(), &mat) &&
 				    mat.scope == uint32_t(LinAlgMatrixScope::Thread))
 				{
 					tracking->add_accessed_vecsize(RawType::Integer, RawWidth::B32, 1);
+					if (linalg_component_byte_size(LinAlgComponentType(mat.component)) == 1)
+						tracking->add_accessed_vecsize(RawType::Integer, RawWidth::B8, 1);
+				}
+				else
+				{
+					tracking->add_accessed_vecsize(RawType::Integer, RawWidth::B8, 1);
 				}
 			}
 		}
@@ -5544,7 +5549,6 @@ static bool emit_linalg_mat_vec_mul(Converter::Impl &impl, const llvm::CallInst 
 
 	auto &builder = impl.builder();
 	spv::Id u32_type = builder.makeUintType(32);
-	spv::Id u8_type = builder.makeUintType(8);
 	spv::Id f16_type = (dot_mode == LinAlgMatVecDotMode::Float16Dot2F16 ||
 	                    dot_mode == LinAlgMatVecDotMode::Float16Dot2F32)
 	                       ? builder.makeFloatType(16)
@@ -5618,7 +5622,7 @@ static bool emit_linalg_mat_vec_mul(Converter::Impl &impl, const llvm::CallInst 
 					spv::Id b = in_raw[g * 4u + j];
 					if (in_comp == LinAlgComponentType::I8)
 					{
-						auto *bc = impl.allocate(spv::OpBitcast, u8_type);
+						auto *bc = impl.allocate(spv::OpBitcast, builder.makeUintType(8));
 						bc->add_id(b);
 						impl.add(bc);
 						b = bc->id;
@@ -5963,7 +5967,7 @@ static bool emit_linalg_mat_vec_mul(Converter::Impl &impl, const llvm::CallInst 
 	bool use_u32_dot4_row_load = (dot_mode == LinAlgMatVecDotMode::Int8Dot4 &&
 	                              !is_col_major && view.stride_aligned4 && (view.mat.cols % 4u) == 0u);
 	RawWidth load_raw_width = (mat_elem_bytes == 1 && !use_u32_dot4_row_load) ? RawWidth::B8 : RawWidth::B32;
-	spv::Id load_raw_spv_ty = (load_raw_width == RawWidth::B8) ? u8_type : u32_type;
+	spv::Id load_raw_spv_ty = (load_raw_width == RawWidth::B8) ? builder.makeUintType(8) : u32_type;
 	uint32_t load_raw_bytes = (load_raw_width == RawWidth::B8) ? 1u : 4u;
 
 	LinAlgHelperBufferBinding buf = {};
