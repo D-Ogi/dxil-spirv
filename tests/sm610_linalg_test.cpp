@@ -16,6 +16,8 @@
 #include "sm610_linalg_fixture.h"
 #include "sm610_linalg_ops_fixture.h"
 #include "sm610_linalg_dot_fp8_fixture.h"
+#include "sm610_linalg_conformance_fixture.h"
+#include "GLSL.std.450.h"
 #include "spirv.hpp"
 
 #include <math.h>
@@ -276,6 +278,43 @@ static unsigned count_opcode(const std::vector<uint32_t> &words, spv::Op op)
 			break;
 		if (opcode == uint32_t(op))
 			++count;
+		i += word_count;
+	}
+	return count;
+}
+
+static unsigned count_glsl_ext_inst(const std::vector<uint32_t> &words, uint32_t ext_op)
+{
+	uint32_t glsl_id = 0;
+	for (size_t i = 5; i < words.size(); )
+	{
+		uint32_t word_count = words[i] >> 16;
+		uint32_t opcode = words[i] & 0xffffu;
+		if (word_count == 0 || i + word_count > words.size())
+			break;
+		if (opcode == uint32_t(spv::OpExtInstImport) && word_count >= 3)
+		{
+			const char *name = reinterpret_cast<const char *>(&words[i + 2]);
+			if (strcmp(name, "GLSL.std.450") == 0)
+				glsl_id = words[i + 1];
+		}
+		i += word_count;
+	}
+	if (!glsl_id)
+		return 0;
+
+	unsigned count = 0;
+	for (size_t i = 5; i < words.size(); )
+	{
+		uint32_t word_count = words[i] >> 16;
+		uint32_t opcode = words[i] & 0xffffu;
+		if (word_count == 0 || i + word_count > words.size())
+			break;
+		if (opcode == uint32_t(spv::OpExtInst) && word_count >= 5 &&
+		    words[i + 3] == glsl_id && words[i + 4] == ext_op)
+		{
+			++count;
+		}
 		i += word_count;
 	}
 	return count;
@@ -1352,6 +1391,87 @@ static void test_alu_fp8_convert_and_matvec()
 	      wave_fp8.res != DXIL_SPV_SUCCESS && says(wave_fp8.errors, "native FP8 cooperative matrix"));
 }
 
+static void test_conf_c1_convert_saturate_and_round()
+{
+	CompileOptions opts;
+
+	auto i32_i8 = compile_fixture_ex(linalg_conf_conv_i32_to_i8_dxil, sizeof(linalg_conf_conv_i32_to_i8_dxil), opts);
+	check("conf-c1 [I32->I8]: emits GLSLstd450SClamp saturation and passes spirv-val",
+	      i32_i8.res == DXIL_SPV_SUCCESS &&
+	      count_glsl_ext_inst(i32_i8.spirv, GLSLstd450SClamp) == 8 &&
+	      validate_spirv("conf_c1_i32_i8", i32_i8.spirv));
+
+	auto i32_u8 = compile_fixture_ex(linalg_conf_conv_i32_to_u8_dxil, sizeof(linalg_conf_conv_i32_to_u8_dxil), opts);
+	check("conf-c1 [I32->U8]: emits GLSLstd450SClamp saturation and passes spirv-val",
+	      i32_u8.res == DXIL_SPV_SUCCESS &&
+	      count_glsl_ext_inst(i32_u8.spirv, GLSLstd450SClamp) == 8 &&
+	      validate_spirv("conf_c1_i32_u8", i32_u8.spirv));
+
+	auto u32_i8 = compile_fixture_ex(linalg_conf_conv_u32_to_i8_dxil, sizeof(linalg_conf_conv_u32_to_i8_dxil), opts);
+	check("conf-c1 [U32->I8]: emits GLSLstd450UMin saturation and passes spirv-val",
+	      u32_i8.res == DXIL_SPV_SUCCESS &&
+	      count_glsl_ext_inst(u32_i8.spirv, GLSLstd450UMin) == 8 &&
+	      validate_spirv("conf_c1_u32_i8", u32_i8.spirv));
+
+	auto u32_u8 = compile_fixture_ex(linalg_conf_conv_u32_to_u8_dxil, sizeof(linalg_conf_conv_u32_to_u8_dxil), opts);
+	check("conf-c1 [U32->U8]: emits GLSLstd450UMin saturation and passes spirv-val",
+	      u32_u8.res == DXIL_SPV_SUCCESS &&
+	      count_glsl_ext_inst(u32_u8.spirv, GLSLstd450UMin) == 8 &&
+	      validate_spirv("conf_c1_u32_u8", u32_u8.spirv));
+
+	auto i16_u8 = compile_fixture_ex(linalg_conf_conv_i16_to_u8_dxil, sizeof(linalg_conf_conv_i16_to_u8_dxil), opts);
+	check("conf-c1 [I16->U8]: emits GLSLstd450SClamp saturation and passes spirv-val",
+	      i16_u8.res == DXIL_SPV_SUCCESS &&
+	      count_glsl_ext_inst(i16_u8.spirv, GLSLstd450SClamp) == 8 &&
+	      validate_spirv("conf_c1_i16_u8", i16_u8.spirv));
+
+	auto u16_i8 = compile_fixture_ex(linalg_conf_conv_u16_to_i8_dxil, sizeof(linalg_conf_conv_u16_to_i8_dxil), opts);
+	check("conf-c1 [U16->I8]: emits GLSLstd450UMin saturation and passes spirv-val",
+	      u16_i8.res == DXIL_SPV_SUCCESS &&
+	      count_glsl_ext_inst(u16_i8.spirv, GLSLstd450UMin) == 8 &&
+	      validate_spirv("conf_c1_u16_i8", u16_i8.spirv));
+
+	auto i32_i16 = compile_fixture_ex(linalg_conf_conv_i32_to_i16_dxil, sizeof(linalg_conf_conv_i32_to_i16_dxil), opts);
+	check("conf-c1 [I32->I16]: emits GLSLstd450SClamp saturation and passes spirv-val",
+	      i32_i16.res == DXIL_SPV_SUCCESS &&
+	      count_glsl_ext_inst(i32_i16.spirv, GLSLstd450SClamp) == 8 &&
+	      validate_spirv("conf_c1_i32_i16", i32_i16.spirv));
+
+	auto f32_i8 = compile_fixture_ex(linalg_conf_conv_f32_to_i8_dxil, sizeof(linalg_conf_conv_f32_to_i8_dxil), opts);
+	check("conf-c1 [F32->I8]: emits RoundEven + IsNan + clamp + ConvertFToS and passes spirv-val",
+	      f32_i8.res == DXIL_SPV_SUCCESS &&
+	      count_glsl_ext_inst(f32_i8.spirv, GLSLstd450RoundEven) == 8 &&
+	      count_opcode(f32_i8.spirv, spv::OpIsNan) == 8 &&
+	      count_opcode(f32_i8.spirv, spv::OpConvertFToS) == 8 &&
+	      validate_spirv("conf_c1_f32_i8", f32_i8.spirv));
+
+	auto f16_u8 = compile_fixture_ex(linalg_conf_conv_f16_to_u8_dxil, sizeof(linalg_conf_conv_f16_to_u8_dxil), opts);
+	check("conf-c1 [F16->U8]: emits FConvert(F16->F32) + RoundEven + IsNan + ConvertFToU and passes spirv-val",
+	      f16_u8.res == DXIL_SPV_SUCCESS &&
+	      count_opcode(f16_u8.spirv, spv::OpFConvert) >= 8 &&
+	      count_glsl_ext_inst(f16_u8.spirv, GLSLstd450RoundEven) == 8 &&
+	      count_opcode(f16_u8.spirv, spv::OpIsNan) == 8 &&
+	      count_opcode(f16_u8.spirv, spv::OpConvertFToU) == 8 &&
+	      validate_spirv("conf_c1_f16_u8", f16_u8.spirv));
+
+	auto f32_i16 = compile_fixture_ex(linalg_conf_conv_f32_to_i16_dxil, sizeof(linalg_conf_conv_f32_to_i16_dxil), opts);
+	check("conf-c1 [F32->I16]: emits RoundEven + IsNan + clamp + ConvertFToS and passes spirv-val",
+	      f32_i16.res == DXIL_SPV_SUCCESS &&
+	      count_glsl_ext_inst(f32_i16.spirv, GLSLstd450RoundEven) == 8 &&
+	      count_opcode(f32_i16.spirv, spv::OpIsNan) == 8 &&
+	      validate_spirv("conf_c1_f32_i16", f32_i16.spirv));
+
+	CompileOptions dot_opts = opts;
+	dot_opts.shader_i8_dot = true;
+	auto mv_conv = compile_fixture_ex(linalg_conf_matvec_f32_to_i8_dxil, sizeof(linalg_conf_matvec_f32_to_i8_dxil), dot_opts);
+	check("conf-c1 [MatVec F32->I8 converted]: emits RoundEven + IsNan + OpSDotKHR and passes spirv-val",
+	      mv_conv.res == DXIL_SPV_SUCCESS &&
+	      count_glsl_ext_inst(mv_conv.spirv, GLSLstd450RoundEven) == 8 &&
+	      count_opcode(mv_conv.spirv, spv::OpIsNan) == 8 &&
+	      count_opcode(mv_conv.spirv, spv::OpSDotKHR) >= 4 &&
+	      validate_spirv("conf_c1_mv_f32_i8", mv_conv.spirv));
+}
+
 static bool write_spv_file(const std::string &path, const std::vector<uint32_t> &words)
 {
 	FILE *f = fopen(path.c_str(), "wb");
@@ -1453,6 +1573,7 @@ int main(int argc, char **argv)
 	test_hw_dot_int8_matvec();
 	test_hw_dot_f16_matvec();
 	test_alu_fp8_convert_and_matvec();
+	test_conf_c1_convert_saturate_and_round();
 
 	dxil_spv_end_thread_allocator_context();
 

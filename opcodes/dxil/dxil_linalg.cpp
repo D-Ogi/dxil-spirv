@@ -3366,7 +3366,75 @@ static spv::Id emit_f16_to_fp8(Converter::Impl &impl, spv::Id f16_id, LinAlgComp
 	return out8->id;
 }
 
-/* Converts one scalar SSA value between two LinAlgComponentType SPIR-V scalar types. */
+static spv::Id ensure_linalg_glsl_std450(Converter::Impl &impl)
+{
+	if (!impl.glsl_std450_ext)
+		impl.glsl_std450_ext = impl.builder().import("GLSL.std.450");
+	return impl.glsl_std450_ext;
+}
+
+static spv::Id make_linalg_signed_const(spv::Builder &builder, unsigned bits, int64_t val)
+{
+	switch (bits)
+	{
+	case 8:
+		return builder.makeInt8Constant(static_cast<signed char>(val));
+	case 16:
+		return builder.makeInt16Constant(static_cast<short>(val));
+	case 32:
+		return builder.makeIntConstant(static_cast<int>(val));
+	case 64:
+		return builder.makeInt64Constant(static_cast<long long>(val));
+	default:
+		return 0;
+	}
+}
+
+static spv::Id make_linalg_unsigned_const(spv::Builder &builder, unsigned bits, uint64_t val)
+{
+	switch (bits)
+	{
+	case 8:
+		return builder.makeUint8Constant(static_cast<unsigned char>(val));
+	case 16:
+		return builder.makeUint16Constant(static_cast<unsigned short>(val));
+	case 32:
+		return builder.makeUintConstant(static_cast<unsigned>(val));
+	case 64:
+		return builder.makeUint64Constant(static_cast<unsigned long long>(val));
+	default:
+		return 0;
+	}
+}
+
+static spv::Id emit_linalg_glsl_ext2(Converter::Impl &impl, spv::Id type_id,
+                                     uint32_t ext_op, spv::Id a, spv::Id b)
+{
+	auto *op = impl.allocate(spv::OpExtInst, type_id);
+	op->add_id(ensure_linalg_glsl_std450(impl));
+	op->add_literal(ext_op);
+	op->add_id(a);
+	op->add_id(b);
+	impl.add(op);
+	return op->id;
+}
+
+static spv::Id emit_linalg_glsl_ext3(Converter::Impl &impl, spv::Id type_id,
+                                     uint32_t ext_op, spv::Id a, spv::Id b, spv::Id c)
+{
+	auto *op = impl.allocate(spv::OpExtInst, type_id);
+	op->add_id(ensure_linalg_glsl_std450(impl));
+	op->add_literal(ext_op);
+	op->add_id(a);
+	op->add_id(b);
+	op->add_id(c);
+	impl.add(op);
+	return op->id;
+}
+
+/* Converts one scalar SSA value between two LinAlgComponentType SPIR-V scalar types.
+ * Integer conversions saturate rather than wrap; float-to-integer conversions round
+ * to nearest even, saturate out-of-range and infinite values, and map NaN to zero. */
 static spv::Id convert_linalg_scalar_comp(Converter::Impl &impl, spv::Id src_id,
                                           LinAlgComponentType src_comp,
                                           LinAlgComponentType dst_comp)
@@ -3424,55 +3492,239 @@ static spv::Id convert_linalg_scalar_comp(Converter::Impl &impl, spv::Id src_id,
 		return cur;
 	}
 
+	unsigned dst_bits = linalg_component_byte_size(dst_comp) * 8;
+	bool dst_signed = linalg_component_is_signed_int(dst_comp);
+
 	if (src_is_float && !dst_is_float)
 	{
+		bool use_f64 = (src_comp == LinAlgComponentType::F64);
+		spv::Id f_type = use_f64 ? builder.makeFloatType(64) : builder.makeFloatType(32);
 		spv::Id cur = src_id;
-		if (linalg_component_is_non_ieee_float(src_comp))
+		if (src_comp != LinAlgComponentType::F32 && src_comp != LinAlgComponentType::F64)
 		{
-			auto *fconv = impl.allocate(spv::OpFConvert, builder.makeFloatType(32));
+			auto *fconv = impl.allocate(spv::OpFConvert, f_type);
 			fconv->add_id(cur);
 			impl.add(fconv);
 			cur = fconv->id;
 		}
-		spv::Op f_to_int = linalg_component_is_signed_int(dst_comp) ? spv::OpConvertFToS : spv::OpConvertFToU;
+
+		spv::Id bool_type = builder.makeBoolType();
+		auto *is_nan = impl.allocate(spv::OpIsNan, bool_type);
+		is_nan->add_id(cur);
+		impl.add(is_nan);
+
+		auto *rounded = impl.allocate(spv::OpExtInst, f_type);
+		rounded->add_id(ensure_linalg_glsl_std450(impl));
+		rounded->add_literal(GLSLstd450RoundEven);
+		rounded->add_id(cur);
+		impl.add(rounded);
+
+		auto make_fconst = [&](double v) -> spv::Id {
+			return use_f64 ? builder.makeDoubleConstant(v) : builder.makeFloatConstant(float(v));
+		};
+		spv::Id zero_f = make_fconst(0.0);
+		spv::Op f_to_int = dst_signed ? spv::OpConvertFToS : spv::OpConvertFToU;
+
+		/* Exact float bounds exist for <=16-bit targets (and 32-bit targets from F64). */
+		if (dst_bits <= 16 || (dst_bits == 32 && use_f64))
+		{
+			double min_d = dst_signed ? -double(uint64_t(1) << (dst_bits - 1)) : 0.0;
+			double max_d = dst_signed ? double((uint64_t(1) << (dst_bits - 1)) - 1)
+			                          : double((uint64_t(1) << dst_bits) - 1);
+			spv::Id min_f = make_fconst(min_d);
+			spv::Id max_f = make_fconst(max_d);
+
+			auto *le_min = impl.allocate(spv::OpFOrdLessThanEqual, bool_type);
+			le_min->add_id(rounded->id);
+			le_min->add_id(min_f);
+			impl.add(le_min);
+
+			auto *c1 = impl.allocate(spv::OpSelect, f_type);
+			c1->add_id(le_min->id);
+			c1->add_id(min_f);
+			c1->add_id(rounded->id);
+			impl.add(c1);
+
+			auto *ge_max = impl.allocate(spv::OpFOrdGreaterThanEqual, bool_type);
+			ge_max->add_id(c1->id);
+			ge_max->add_id(max_f);
+			impl.add(ge_max);
+
+			auto *c2 = impl.allocate(spv::OpSelect, f_type);
+			c2->add_id(ge_max->id);
+			c2->add_id(max_f);
+			c2->add_id(c1->id);
+			impl.add(c2);
+
+			auto *c3 = impl.allocate(spv::OpSelect, f_type);
+			c3->add_id(is_nan->id);
+			c3->add_id(zero_f);
+			c3->add_id(c2->id);
+			impl.add(c3);
+
+			/* Convert via 32-bit integer first for <=16-bit targets to avoid sub-32-bit FToI quirks. */
+			spv::Id conv_type = (dst_bits < 32)
+			                        ? (dst_signed ? builder.makeIntType(32) : builder.makeUintType(32))
+			                        : dst_type_id;
+			auto *conv = impl.allocate(f_to_int, conv_type);
+			conv->add_id(c3->id);
+			impl.add(conv);
+			if (conv_type == dst_type_id)
+				return conv->id;
+
+			auto *narrow = impl.allocate(dst_signed ? spv::OpSConvert : spv::OpUConvert, dst_type_id);
+			narrow->add_id(conv->id);
+			impl.add(narrow);
+			return narrow->id;
+		}
+
+		/* 32-bit from F32 or 64-bit integer targets: INT_MAX / UINT_MAX are not exact in float,
+		 * so test against the exact power-of-two overflow threshold and select max integer post-convert. */
+		double min_d = 0.0;
+		double max_safe_d = 0.0;
+		double ovf_d = 0.0;
+		spv::Id max_int_c = 0;
+		if (dst_bits == 32)
+		{
+			min_d = dst_signed ? -2147483648.0 : 0.0;
+			max_safe_d = dst_signed ? 2147483520.0 : 4294967040.0;
+			ovf_d = dst_signed ? 2147483648.0 : 4294967296.0;
+			max_int_c = dst_signed ? builder.makeIntConstant(INT32_MAX)
+			                       : builder.makeUintConstant(UINT32_MAX);
+		}
+		else
+		{
+			min_d = dst_signed ? -9223372036854775808.0 : 0.0;
+			if (use_f64)
+				max_safe_d = dst_signed ? 9223372036854774784.0 : 18446744073709549568.0;
+			else
+				max_safe_d = dst_signed ? 9223371487098961920.0 : 18446742974197923840.0;
+			ovf_d = dst_signed ? 9223372036854775808.0 : 18446744073709551616.0;
+			max_int_c = dst_signed ? builder.makeInt64Constant(INT64_MAX)
+			                       : builder.makeUint64Constant(UINT64_MAX);
+		}
+
+		spv::Id min_f = make_fconst(min_d);
+		spv::Id max_safe_f = make_fconst(max_safe_d);
+		spv::Id ovf_f = make_fconst(ovf_d);
+
+		auto *le_min = impl.allocate(spv::OpFOrdLessThanEqual, bool_type);
+		le_min->add_id(rounded->id);
+		le_min->add_id(min_f);
+		impl.add(le_min);
+
+		auto *ge_ovf = impl.allocate(spv::OpFOrdGreaterThanEqual, bool_type);
+		ge_ovf->add_id(rounded->id);
+		ge_ovf->add_id(ovf_f);
+		impl.add(ge_ovf);
+
+		auto *c1 = impl.allocate(spv::OpSelect, f_type);
+		c1->add_id(le_min->id);
+		c1->add_id(min_f);
+		c1->add_id(rounded->id);
+		impl.add(c1);
+
+		auto *c2 = impl.allocate(spv::OpSelect, f_type);
+		c2->add_id(ge_ovf->id);
+		c2->add_id(max_safe_f);
+		c2->add_id(c1->id);
+		impl.add(c2);
+
+		auto *c3 = impl.allocate(spv::OpSelect, f_type);
+		c3->add_id(is_nan->id);
+		c3->add_id(zero_f);
+		c3->add_id(c2->id);
+		impl.add(c3);
+
 		auto *conv = impl.allocate(f_to_int, dst_type_id);
-		conv->add_id(cur);
+		conv->add_id(c3->id);
 		impl.add(conv);
-		return conv->id;
+
+		auto *sel_max = impl.allocate(spv::OpSelect, dst_type_id);
+		sel_max->add_id(ge_ovf->id);
+		sel_max->add_id(max_int_c);
+		sel_max->add_id(conv->id);
+		impl.add(sel_max);
+		return sel_max->id;
 	}
 
-	/* Integer -> Integer. */
+	/* Integer -> Integer with saturation in the source width before any narrowing or sign flip. */
+	spv::Id src_type_id = get_linalg_scalar_type_id(impl, uint32_t(src_comp));
+	if (!src_type_id)
+		return 0;
+
 	unsigned src_bits = linalg_component_byte_size(src_comp) * 8;
-	unsigned dst_bits = linalg_component_byte_size(dst_comp) * 8;
 	bool src_signed = linalg_component_is_signed_int(src_comp);
-	bool dst_signed = linalg_component_is_signed_int(dst_comp);
 
-	if (src_bits == dst_bits)
+	if (src_signed && dst_signed)
 	{
-		auto *cast = impl.allocate(spv::OpBitcast, dst_type_id);
-		cast->add_id(src_id);
-		impl.add(cast);
-		return cast->id;
-	}
-
-	if (src_bits < dst_bits)
-	{
-		if (src_signed)
+		if (src_bits < dst_bits)
 		{
 			auto *conv = impl.allocate(spv::OpSConvert, dst_type_id);
 			conv->add_id(src_id);
 			impl.add(conv);
 			return conv->id;
 		}
-		if (!dst_signed)
+		int64_t min_v = -(int64_t(1) << (dst_bits - 1));
+		int64_t max_v = (int64_t(1) << (dst_bits - 1)) - 1;
+		spv::Id clamped = emit_linalg_glsl_ext3(impl, src_type_id, GLSLstd450SClamp, src_id,
+		                                        make_linalg_signed_const(builder, src_bits, min_v),
+		                                        make_linalg_signed_const(builder, src_bits, max_v));
+		auto *conv = impl.allocate(spv::OpSConvert, dst_type_id);
+		conv->add_id(clamped);
+		impl.add(conv);
+		return conv->id;
+	}
+
+	if (!src_signed && !dst_signed)
+	{
+		if (src_bits < dst_bits)
 		{
 			auto *conv = impl.allocate(spv::OpUConvert, dst_type_id);
 			conv->add_id(src_id);
 			impl.add(conv);
 			return conv->id;
 		}
-		spv::Id u_dst = builder.makeUintType(int(dst_bits));
-		auto *conv = impl.allocate(spv::OpUConvert, u_dst);
+		uint64_t max_v = (uint64_t(1) << dst_bits) - 1;
+		spv::Id clamped = emit_linalg_glsl_ext2(impl, src_type_id, GLSLstd450UMin, src_id,
+		                                        make_linalg_unsigned_const(builder, src_bits, max_v));
+		auto *conv = impl.allocate(spv::OpUConvert, dst_type_id);
+		conv->add_id(clamped);
+		impl.add(conv);
+		return conv->id;
+	}
+
+	if (src_signed && !dst_signed)
+	{
+		spv::Id zero_s = make_linalg_signed_const(builder, src_bits, 0);
+		spv::Id clamped = 0;
+		if (src_bits <= dst_bits)
+		{
+			clamped = emit_linalg_glsl_ext2(impl, src_type_id, GLSLstd450SMax, src_id, zero_s);
+		}
+		else
+		{
+			int64_t max_v = int64_t((uint64_t(1) << dst_bits) - 1);
+			clamped = emit_linalg_glsl_ext3(impl, src_type_id, GLSLstd450SClamp, src_id,
+			                                zero_s, make_linalg_signed_const(builder, src_bits, max_v));
+		}
+		spv::Id u_src_type = builder.makeUintType(int(src_bits));
+		auto *cast = impl.allocate(spv::OpBitcast, u_src_type);
+		cast->add_id(clamped);
+		impl.add(cast);
+		if (src_bits == dst_bits)
+			return cast->id;
+		auto *conv = impl.allocate(spv::OpUConvert, dst_type_id);
+		conv->add_id(cast->id);
+		impl.add(conv);
+		return conv->id;
+	}
+
+	/* !src_signed && dst_signed */
+	if (src_bits < dst_bits)
+	{
+		spv::Id u_dst_type = builder.makeUintType(int(dst_bits));
+		auto *conv = impl.allocate(spv::OpUConvert, u_dst_type);
 		conv->add_id(src_id);
 		impl.add(conv);
 		auto *cast = impl.allocate(spv::OpBitcast, dst_type_id);
@@ -3481,10 +3733,22 @@ static spv::Id convert_linalg_scalar_comp(Converter::Impl &impl, spv::Id src_id,
 		return cast->id;
 	}
 
-	auto *conv = impl.allocate(dst_signed ? spv::OpSConvert : spv::OpUConvert, dst_type_id);
-	conv->add_id(src_id);
-	impl.add(conv);
-	return conv->id;
+	uint64_t max_v = (uint64_t(1) << (dst_bits - 1)) - 1;
+	spv::Id clamped = emit_linalg_glsl_ext2(impl, src_type_id, GLSLstd450UMin, src_id,
+	                                        make_linalg_unsigned_const(builder, src_bits, max_v));
+	spv::Id u_dst_id = clamped;
+	if (src_bits > dst_bits)
+	{
+		spv::Id u_dst_type = builder.makeUintType(int(dst_bits));
+		auto *conv = impl.allocate(spv::OpUConvert, u_dst_type);
+		conv->add_id(clamped);
+		impl.add(conv);
+		u_dst_id = conv->id;
+	}
+	auto *cast = impl.allocate(spv::OpBitcast, dst_type_id);
+	cast->add_id(u_dst_id);
+	impl.add(cast);
+	return cast->id;
 }
 
 /* Unpacks a DXIL vector SSA value (native or packed 4x8-bit / 2xBF16 in i32) into logical_n
