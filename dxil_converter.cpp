@@ -32,6 +32,7 @@
 #include "opcodes/dxil/dxil_ray_tracing.hpp"
 
 #include "dxil_converter.hpp"
+#include "dxil_spirv_c.h"
 #include "logging.hpp"
 #include "node.hpp"
 #include "node_pool.hpp"
@@ -7146,27 +7147,15 @@ bool Converter::Impl::emit_execution_modes_node_output(llvm::MDNode *output)
 
 	bool is_rw_sharing;
 	output_meta.payload_stride = node_parse_payload_stride(output, is_rw_sharing);
+	if (node_outputs.size() >= 0x10000000u - NodeSpecIdOutputBase)
+		return false;
+
+	auto data = get_node_output(output);
+	output_meta.array_size = data.node_array_size ? data.node_array_size : 1;
 	output_meta.spec_constant_node_index = builder().makeUintConstant(0, true);
 	builder().addDecoration(output_meta.spec_constant_node_index, spv::DecorationSpecId,
 	                        int(NodeSpecIdOutputBase + node_outputs.size()));
-
-	uint32_t num_ops = output->getNumOperands();
-	for (uint32_t i = 0; i < num_ops; i += 2)
-	{
-		auto tag = DXIL::NodeMetadataTag(get_constant_metadata(output, i));
-		if (tag == DXIL::NodeMetadataTag::NodeOutputID)
-		{
-			auto *output_node = llvm::cast<llvm::MDNode>(output->getOperand(i + 1));
-			String name = get_string_metadata(output_node, 0);
-			builder().addName(output_meta.spec_constant_node_index, name.c_str());
-
-			// FIXME: This is probably not accurate for arrayed nodes.
-			// Can recursive nodes be arrayed? Seems very spicy ...
-			output_meta.is_recursive =
-				name == node_input.node_id &&
-				node_input.node_array_index == get_constant_metadata(output_node, 1);
-		}
-	}
+	builder().addName(output_meta.spec_constant_node_index, data.node_id.c_str());
 
 	node_outputs.push_back(output_meta);
 	return true;
@@ -7340,6 +7329,7 @@ bool Converter::Impl::emit_execution_modes_node_input()
 		ptr_shader_record_block_type_id,
 		u32_type_id,
 		u32_type_id,
+		u32_array_ptr_type_id,
 	};
 
 	spv::Id type_id = builder().makeStructType(members, "NodeDispatchRegisters");
@@ -7352,6 +7342,8 @@ bool Converter::Impl::emit_execution_modes_node_input()
 	builder().addMemberDecoration(type_id, NodeLocalRootSignatureBDA, spv::DecorationOffset, 48);
 	builder().addMemberDecoration(type_id, NodePayloadOutputOffset, spv::DecorationOffset, 56);
 	builder().addMemberDecoration(type_id, NodeRemainingRecursionLevels, spv::DecorationOffset, 60);
+	// Bytes 64..71 are reserved for the global root descriptor heap mapping.
+	builder().addMemberDecoration(type_id, NodePresenceBDA, spv::DecorationOffset, DXIL_SPV_NODE_PRESENCE_OFFSET);
 
 	// For linear node layout (entry point).
 	// Node payload is found at PayloadLinearBDA + NodeIndex * PayloadStride.
@@ -7368,6 +7360,7 @@ bool Converter::Impl::emit_execution_modes_node_input()
 	// Becomes WorkGroupID and affects GlobalInvocationID.
 	builder().addMemberName(type_id, NodePayloadOutputOffset, "NodePayloadOutputOffset");
 	builder().addMemberName(type_id, NodeRemainingRecursionLevels, "NodeRemainingRecursionLevels");
+	builder().addMemberName(type_id, NodePresenceBDA, "NodePresenceBDA");
 	builder().addDecoration(type_id, spv::DecorationBlock);
 	node_input.node_dispatch_push_id =
 	    create_variable(spv::StorageClassPushConstant, type_id, "NodeDispatch");
@@ -7413,6 +7406,8 @@ NodeOutputData Converter::Impl::get_node_output(llvm::MDNode *output)
 			data.max_records = get_constant_metadata(output, i + 1);
 	}
 
+	if (data.node_array_size == UINT32_MAX)
+		data.sparse_array = true;
 	return data;
 }
 
@@ -7610,8 +7605,6 @@ bool Converter::Impl::emit_execution_modes_node()
 	if (node.launch_type == DXIL::NodeLaunchType::Invalid)
 		return false;
 
-	node_input.node_id = node.node_id;
-	node_input.node_array_index = node.node_array_index;
 	node_input.launch_type = node.launch_type;
 	node_input.dispatch_grid = node.grid_buffer;
 	node_input.payload_stride = node.payload_stride;

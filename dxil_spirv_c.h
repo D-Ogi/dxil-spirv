@@ -41,6 +41,15 @@ extern "C" {
 #define DXIL_SPV_DESCRIPTOR_QA_INTERFACE_VERSION 2
 #define DXIL_SPV_INSTRUCTION_INSTRUMENTATION_INTERFACE_VERSION 2
 
+/* Work graph specialization ABI. For each node_index_spec_constant_id below
+ * 0x10000000, specialize PRESENCE to a relative bit mask for 1..32 elements,
+ * or to the first bit in the per-program table for larger/unbounded arrays.
+ * In the latter case SPAN is the number of addressable elements, including
+ * holes. The table address is a 64-bit push parameter. */
+#define DXIL_SPV_NODE_PRESENCE_ID(id) ((id) | 0x10000000u)
+#define DXIL_SPV_NODE_SPAN_ID(id) ((id) | 0x20000000u)
+#define DXIL_SPV_NODE_PRESENCE_OFFSET 72u
+
 #if !defined(DXIL_SPV_PUBLIC_API)
 #if defined(DXIL_SPV_EXPORT_SYMBOLS)
 #if defined(__GNUC__)

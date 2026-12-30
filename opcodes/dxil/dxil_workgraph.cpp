@@ -26,6 +26,7 @@
 #include "dxil_workgraph.hpp"
 #include "dxil_common.hpp"
 #include "dxil_waveops.hpp"
+#include "dxil_spirv_c.h"
 #include "opcodes/converter_impl.hpp"
 #include "spirv_module.hpp"
 #include "node.hpp"
@@ -61,27 +62,6 @@ static uint32_t get_node_stride_from_annotate_handle(const llvm::CallInst *inst)
 	}
 
 	return stride;
-}
-
-static uint32_t get_node_meta_index_from_annotate_handle(const llvm::CallInst *inst)
-{
-	// Crawl through the SSA noise until we find CreateNodeOutputHandle.
-	while (!value_is_dx_op_instrinsic(inst, DXIL::Op::CreateNodeOutputHandle))
-	{
-		if (value_is_dx_op_instrinsic(inst, DXIL::Op::AnnotateNodeRecordHandle) ||
-		    value_is_dx_op_instrinsic(inst, DXIL::Op::AnnotateNodeHandle) ||
-		    value_is_dx_op_instrinsic(inst, DXIL::Op::IndexNodeHandle) ||
-		    value_is_dx_op_instrinsic(inst, DXIL::Op::AllocateNodeOutputRecords))
-		{
-			inst = llvm::cast<llvm::CallInst>(inst->getOperand(1));
-		}
-	}
-
-	uint32_t meta_index = UINT32_MAX;
-	if (value_is_dx_op_instrinsic(inst, DXIL::Op::CreateNodeOutputHandle))
-		get_constant_operand(inst, 1, &meta_index);
-
-	return meta_index;
 }
 
 spv::Id emit_load_node_input_push_parameter(
@@ -546,26 +526,93 @@ bool emit_annotate_node_record_handle(Converter::Impl &, const llvm::CallInst *i
 bool emit_node_output_is_valid(Converter::Impl &impl, const llvm::CallInst *inst)
 {
 	auto &builder = impl.builder();
+	auto u32 = builder.makeUintType(32);
+	auto boolean = builder.makeBoolType();
+	auto zero = builder.makeUintConstant(0);
+	spv::Id index = zero;
 
-	uint32_t output_meta_index = get_node_meta_index_from_annotate_handle(llvm::cast<llvm::CallInst>(inst->getOperand(1)));
-	if (output_meta_index >= impl.node_outputs.size())
+	// Keep the relative index. The routed handle can point to an unrolled
+	// recursion slot, which is not the physical bit index in the graph.
+	const llvm::Value *handle = inst->getOperand(1);
+	bool indexed = false;
+	while (value_is_dx_op_instrinsic(handle, DXIL::Op::AnnotateNodeHandle) ||
+	       value_is_dx_op_instrinsic(handle, DXIL::Op::IndexNodeHandle))
+	{
+		auto *call = llvm::cast<llvm::CallInst>(handle);
+		if (value_is_dx_op_instrinsic(call, DXIL::Op::IndexNodeHandle))
+		{
+			if (indexed)
+				return false;
+			index = impl.get_id_for_value(call->getOperand(2));
+			indexed = true;
+		}
+		handle = call->getOperand(1);
+	}
+
+	uint32_t output;
+	if (!value_is_dx_op_instrinsic(handle, DXIL::Op::CreateNodeOutputHandle) ||
+	    !get_constant_operand(llvm::cast<llvm::CallInst>(handle), 1, &output) || output >= impl.node_outputs.size())
 		return false;
 
-	auto &node_meta = impl.node_outputs[output_meta_index];
-	if (node_meta.is_recursive)
+	auto &meta = impl.node_outputs[output];
+	auto spec_id = NodeSpecIdOutputBase + output;
+	auto make_spec = [&](unsigned id, const char *name) {
+		auto value = builder.makeUintConstant(0, true);
+		builder.addDecoration(value, spv::DecorationSpecId, int(id));
+		builder.addName(value, name);
+		return value;
+	};
+
+	// Multiple IsValid calls on one output must share the same SpecIds.
+	if (!meta.presence_id)
 	{
-		spv::Id id = emit_load_node_input_push_parameter(impl, NodeRemainingRecursionLevels, builder.makeUintType(32));
-		auto *eq_op = impl.allocate(spv::OpINotEqual, inst);
-		eq_op->add_id(id);
-		eq_op->add_id(builder.makeUintConstant(0));
-		impl.add(eq_op);
-	}
-	else
-	{
-		// TODO: For now, assume that every output is valid. This will need a lot of spec constant magic later.
-		impl.rewrite_value(inst, builder.makeBoolConstant(true));
+		meta.presence_id = make_spec(DXIL_SPV_NODE_PRESENCE_ID(spec_id), "NodePresence");
+		if (meta.array_size > 32)
+			meta.span_id = make_spec(DXIL_SPV_NODE_SPAN_ID(spec_id), "NodeSpan");
 	}
 
+	auto binary = [&](spv::Op opcode, spv::Id type, spv::Id a, spv::Id b) {
+		auto *op = impl.allocate(opcode, type);
+		op->add_id(a);
+		op->add_id(b);
+		impl.add(op);
+		return op->id;
+	};
+	auto limit = meta.span_id ? meta.span_id : builder.makeUintConstant(meta.array_size);
+	auto in_range = binary(spv::OpULessThan, boolean, index, limit);
+	spv::Id word = meta.presence_id;
+	spv::Id bit = index;
+
+	if (meta.span_id)
+	{
+		// Select a safe slot BEFORE addressing memory. Even an entirely
+		// absent output has a readable word 0 in the program's table.
+		auto slot = binary(spv::OpIAdd, u32, meta.presence_id, index);
+		auto *safe = impl.allocate(spv::OpSelect, u32);
+		safe->add_id(in_range);
+		safe->add_id(slot);
+		safe->add_id(zero);
+		impl.add(safe);
+		bit = safe->id;
+		auto word_index = binary(spv::OpShiftRightLogical, u32, bit, builder.makeUintConstant(5));
+		auto table = emit_load_node_input_push_parameter(impl, NodePresenceBDA, impl.node_input.u32_array_ptr_type_id);
+		auto *ptr = impl.allocate(spv::OpAccessChain, builder.makePointer(spv::StorageClassPhysicalStorageBuffer, u32));
+		ptr->add_id(table);
+		ptr->add_id(zero);
+		ptr->add_id(word_index);
+		impl.add(ptr);
+		auto *load = impl.allocate(spv::OpLoad, u32);
+		load->add_id(ptr->id);
+		load->add_literal(spv::MemoryAccessAlignedMask);
+		load->add_literal(sizeof(uint32_t));
+		impl.add(load);
+		word = load->id;
+	}
+
+	auto shift = binary(spv::OpBitwiseAnd, u32, bit, builder.makeUintConstant(31));
+	auto mask = binary(spv::OpShiftLeftLogical, u32, builder.makeUintConstant(1), shift);
+	auto present = binary(spv::OpINotEqual, boolean, binary(spv::OpBitwiseAnd, u32, word, mask), zero);
+	impl.rewrite_value(inst, binary(spv::OpLogicalAnd, boolean, in_range, present));
 	return true;
 }
 
