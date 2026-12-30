@@ -191,6 +191,13 @@ if not meson.is_subproject()
     override_options : [ 'cpp_std=' + dxil_spirv_cpp_std ])
   test('wg-output-blocks', wg_output_blocks_test, timeout : 60)
 
+  wg_rw_input_test = executable('wg_rw_input_test',
+    'tests/wg_rw_input_test.cpp',
+    include_directories : [ dxil_spirv_include_dirs ],
+    dependencies : [ dxil_spirv_dep ],
+    override_options : [ 'cpp_std=' + dxil_spirv_cpp_std ])
+  test('wg-rw-input', wg_rw_input_test, timeout : 60)
+
   if add_languages('c', required : false)
     dxil_spirv_c_compiler = meson.get_compiler('c')
     sm610_c_api_args = dxil_spirv_c_compiler.get_supported_arguments([

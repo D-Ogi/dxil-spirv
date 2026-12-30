@@ -7516,6 +7516,13 @@ NodeInputData Converter::Impl::get_node_input(llvm::MDNode *meta)
 			auto tag = DXIL::NodeMetadataTag(get_constant_metadata(input, i));
 			if (tag == DXIL::NodeMetadataTag::NodeMaxRecords)
 				node.coalesce_factor = get_constant_metadata(input, i + 1);
+			else if (tag == DXIL::NodeMetadataTag::NodeIOFlags)
+			{
+				uint32_t node_io_flags = get_constant_metadata(input, i + 1);
+				if ((node_io_flags & DXIL::NodeIOEmptyRecordBit) == 0 &&
+				    (node_io_flags & DXIL::NodeIOReadWriteBit) != 0)
+					node.node_input_is_rw = true;
+			}
 		}
 
         // We seem to need a sensible default.

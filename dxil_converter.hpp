@@ -1139,6 +1139,7 @@ struct NodeInputData
 	bool dispatch_grid_is_upper_bound;
 	bool node_track_rw_input_sharing;
 	bool is_program_entry;
+	bool node_input_is_rw;
 };
 
 struct NodeOutputData
