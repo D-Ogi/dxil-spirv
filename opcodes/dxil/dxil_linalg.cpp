@@ -2420,42 +2420,54 @@ static bool emit_linalg_matrix_get_element(Converter::Impl &impl, const llvm::Ca
 	spv::Id mat_id = impl.get_id_for_value(mat_val);
 	spv::Id mat_type_id = impl.get_type_id(mat_val->getType());
 	spv::Id elem_type_id = get_linalg_scalar_type_id(impl, mat->component);
-	if (!mat_type_id || !elem_type_id)
+	spv::Id idx_u32 = get_u32_index_id(impl, idx_val);
+	if (!mat_type_id || !elem_type_id || !idx_u32)
 		return false;
 
-	spv::Id extracted_id = 0;
-	if (auto *const_idx = llvm::dyn_cast<llvm::ConstantInt>(idx_val))
-	{
-		auto *extract = impl.allocate(spv::OpCompositeExtract, elem_type_id);
-		extract->add_id(mat_id);
-		extract->add_literal(uint32_t(const_idx->getUniqueInteger().getZExtValue()));
-		impl.add(extract);
-		extracted_id = extract->id;
-	}
-	else
-	{
-		auto &builder = impl.builder();
-		spv::Id temp_var = impl.create_variable(spv::StorageClassFunction, mat_type_id);
+	auto &builder = impl.builder();
+	spv::Id u32_type = builder.makeUintType(32);
+	spv::Id bool_type = builder.makeBoolType();
 
-		auto *store = impl.allocate(spv::OpStore);
-		store->add_id(temp_var);
-		store->add_id(mat_id);
-		impl.add(store);
+	auto *len_op = impl.allocate(spv::OpCooperativeMatrixLengthKHR, u32_type);
+	len_op->add_id(mat_type_id);
+	impl.add(len_op);
 
-		auto *chain = impl.allocate(spv::OpInBoundsAccessChain,
-		                            builder.makePointer(spv::StorageClassFunction, elem_type_id));
-		chain->add_id(temp_var);
-		chain->add_id(impl.get_id_for_value(idx_val));
-		impl.add(chain);
+	auto *in_bounds = impl.allocate(spv::OpULessThan, bool_type);
+	in_bounds->add_id(idx_u32);
+	in_bounds->add_id(len_op->id);
+	impl.add(in_bounds);
 
-		auto *load = impl.allocate(spv::OpLoad, elem_type_id);
-		load->add_id(chain->id);
-		impl.add(load);
-		extracted_id = load->id;
-	}
+	auto *safe_idx = impl.allocate(spv::OpSelect, u32_type);
+	safe_idx->add_id(in_bounds->id);
+	safe_idx->add_id(idx_u32);
+	safe_idx->add_id(builder.makeUintConstant(0));
+	impl.add(safe_idx);
+
+	spv::Id temp_var = impl.create_variable(spv::StorageClassFunction, mat_type_id);
+
+	auto *store = impl.allocate(spv::OpStore);
+	store->add_id(temp_var);
+	store->add_id(mat_id);
+	impl.add(store);
+
+	auto *chain = impl.allocate(spv::OpInBoundsAccessChain,
+	                            builder.makePointer(spv::StorageClassFunction, elem_type_id));
+	chain->add_id(temp_var);
+	chain->add_id(safe_idx->id);
+	impl.add(chain);
+
+	auto *load = impl.allocate(spv::OpLoad, elem_type_id);
+	load->add_id(chain->id);
+	impl.add(load);
+
+	auto *masked = impl.allocate(spv::OpSelect, elem_type_id);
+	masked->add_id(in_bounds->id);
+	masked->add_id(load->id);
+	masked->add_id(builder.makeNullConstant(elem_type_id));
+	impl.add(masked);
 
 	spv::Id result_id = convert_linalg_component_to_dxil_scalar(
-	    impl, extracted_id, LinAlgComponentType(mat->component), instruction->getType());
+	    impl, masked->id, LinAlgComponentType(mat->component), instruction->getType());
 	if (!result_id)
 		return false;
 
@@ -2476,7 +2488,8 @@ static bool emit_linalg_matrix_set_element(Converter::Impl &impl, const llvm::Ca
 	spv::Id mat_id = impl.get_id_for_value(mat_val);
 	spv::Id mat_type_id = impl.get_type_id(mat_val->getType());
 	spv::Id elem_type_id = get_linalg_scalar_type_id(impl, mat->component);
-	if (!mat_type_id || !elem_type_id)
+	spv::Id idx_u32 = get_u32_index_id(impl, idx_val);
+	if (!mat_type_id || !elem_type_id || !idx_u32)
 		return false;
 
 	bool elem_is_signed = linalg_component_is_signed_int(LinAlgComponentType(mat->component));
@@ -2486,17 +2499,25 @@ static bool emit_linalg_matrix_set_element(Converter::Impl &impl, const llvm::Ca
 	if (!converted_elem)
 		return false;
 
-	if (auto *const_idx = llvm::dyn_cast<llvm::ConstantInt>(idx_val))
-	{
-		auto *insert = impl.allocate(spv::OpCompositeInsert, instruction, mat_type_id);
-		insert->add_id(converted_elem);
-		insert->add_id(mat_id);
-		insert->add_literal(uint32_t(const_idx->getUniqueInteger().getZExtValue()));
-		impl.add(insert);
-		return true;
-	}
-
 	auto &builder = impl.builder();
+	spv::Id u32_type = builder.makeUintType(32);
+	spv::Id bool_type = builder.makeBoolType();
+
+	auto *len_op = impl.allocate(spv::OpCooperativeMatrixLengthKHR, u32_type);
+	len_op->add_id(mat_type_id);
+	impl.add(len_op);
+
+	auto *in_bounds = impl.allocate(spv::OpULessThan, bool_type);
+	in_bounds->add_id(idx_u32);
+	in_bounds->add_id(len_op->id);
+	impl.add(in_bounds);
+
+	auto *safe_idx = impl.allocate(spv::OpSelect, u32_type);
+	safe_idx->add_id(in_bounds->id);
+	safe_idx->add_id(idx_u32);
+	safe_idx->add_id(builder.makeUintConstant(0));
+	impl.add(safe_idx);
+
 	spv::Id temp_var = impl.create_variable(spv::StorageClassFunction, mat_type_id);
 
 	auto *store_mat = impl.allocate(spv::OpStore);
@@ -2507,12 +2528,22 @@ static bool emit_linalg_matrix_set_element(Converter::Impl &impl, const llvm::Ca
 	auto *chain = impl.allocate(spv::OpInBoundsAccessChain,
 	                            builder.makePointer(spv::StorageClassFunction, elem_type_id));
 	chain->add_id(temp_var);
-	chain->add_id(impl.get_id_for_value(idx_val));
+	chain->add_id(safe_idx->id);
 	impl.add(chain);
+
+	auto *old_elem = impl.allocate(spv::OpLoad, elem_type_id);
+	old_elem->add_id(chain->id);
+	impl.add(old_elem);
+
+	auto *write_elem = impl.allocate(spv::OpSelect, elem_type_id);
+	write_elem->add_id(in_bounds->id);
+	write_elem->add_id(converted_elem);
+	write_elem->add_id(old_elem->id);
+	impl.add(write_elem);
 
 	auto *store_elem = impl.allocate(spv::OpStore);
 	store_elem->add_id(chain->id);
-	store_elem->add_id(converted_elem);
+	store_elem->add_id(write_elem->id);
 	impl.add(store_elem);
 
 	auto *load_mat = impl.allocate(spv::OpLoad, instruction, mat_type_id);

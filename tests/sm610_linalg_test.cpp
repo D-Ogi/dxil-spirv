@@ -521,9 +521,10 @@ static void test_matrix_basic_fixture()
 	check("matrix-basic [SSBO]: succeeds", ssbo.res == DXIL_SPV_SUCCESS);
 	check("matrix-basic [SSBO]: emits 323/327/328/329/330/331 SPIR-V ops",
 	      count_opcode(ssbo.spirv, spv::OpTypeCooperativeMatrixKHR) == 1 &&
-	      count_opcode(ssbo.spirv, spv::OpCooperativeMatrixLengthKHR) == 1 &&
+	      count_opcode(ssbo.spirv, spv::OpCooperativeMatrixLengthKHR) == 3 &&
 	      count_opcode(ssbo.spirv, spv::OpCooperativeMatrixGetCoordinateEXT) == 1 &&
-	      count_opcode(ssbo.spirv, spv::OpCompositeInsert) == 1 &&
+	      count_opcode(ssbo.spirv, spv::OpULessThan) == 2 &&
+	      count_opcode(ssbo.spirv, spv::OpSelect) == 4 &&
 	      count_opcode(ssbo.spirv, spv::OpCooperativeMatrixStoreKHR) == 1 &&
 	      has_extension(ssbo.spirv, "SPV_EXT_cooperative_matrix_maintenance1") &&
 	      has_capability(ssbo.spirv, spv::CapabilityCooperativeMatrixGetCoordinateEXT));
@@ -548,7 +549,7 @@ static void test_c1_memory_tg_and_optimal_layouts()
 	      count_opcode(ssbo.spirv, spv::OpTypeCooperativeMatrixKHR) == 2 &&
 	      count_opcode(ssbo.spirv, spv::OpCooperativeMatrixLoadKHR) == 6 &&
 	      count_opcode(ssbo.spirv, spv::OpCooperativeMatrixStoreKHR) == 7 &&
-	      count_opcode(ssbo.spirv, spv::OpCooperativeMatrixLengthKHR) == 1 &&
+	      count_opcode(ssbo.spirv, spv::OpCooperativeMatrixLengthKHR) >= 1 &&
 	      has_uint32_constant(ssbo.spirv, 32) &&
 	      has_uint32_constant(ssbo.spirv, 16));
 	check("c1-memory-tg [SSBO]: spirv-val passes", validate_spirv("c1_mem_tg_ssbo", ssbo.spirv));
@@ -1525,6 +1526,36 @@ static void test_conf_c2_partial_word_convert()
 	      validate_spirv("conf_c2_i32_u8_5", i32_u8_5.spirv));
 }
 
+static void test_conf_c3_element_bounds_check()
+{
+	CompileOptions opts;
+
+	auto get_f16 = compile_fixture_ex(linalg_conf_oob_get_f16_dxil, sizeof(linalg_conf_oob_get_f16_dxil), opts);
+	check("conf-c3 [ElementGetOOB 16x16 F16]: emits LengthKHR + ULessThan + Select(zero) and passes spirv-val",
+	      get_f16.res == DXIL_SPV_SUCCESS &&
+	      count_opcode(get_f16.spirv, spv::OpCooperativeMatrixLengthKHR) >= 3 &&
+	      count_opcode(get_f16.spirv, spv::OpULessThan) >= 2 &&
+	      count_opcode(get_f16.spirv, spv::OpSelect) >= 4 &&
+	      validate_spirv("conf_c3_oob_get_f16", get_f16.spirv));
+
+	auto get_f32 = compile_fixture_ex(linalg_conf_oob_get_f32_dxil, sizeof(linalg_conf_oob_get_f32_dxil), opts);
+	check("conf-c3 [ElementGetOOB 16x16 F32]: emits LengthKHR + ULessThan + Select(zero) and passes spirv-val",
+	      get_f32.res == DXIL_SPV_SUCCESS &&
+	      count_opcode(get_f32.spirv, spv::OpCooperativeMatrixLengthKHR) >= 3 &&
+	      count_opcode(get_f32.spirv, spv::OpULessThan) >= 2 &&
+	      count_opcode(get_f32.spirv, spv::OpSelect) >= 4 &&
+	      validate_spirv("conf_c3_oob_get_f32", get_f32.spirv));
+
+	auto set_f32 = compile_fixture_ex(linalg_conf_oob_set_f32_dxil, sizeof(linalg_conf_oob_set_f32_dxil), opts);
+	check("conf-c3 [ElementSetOOB 16x16 F32 dyn+const]: bounds-checks both dynamic and constant indices, passes spirv-val",
+	      set_f32.res == DXIL_SPV_SUCCESS &&
+	      count_opcode(set_f32.spirv, spv::OpCooperativeMatrixLengthKHR) >= 3 &&
+	      count_opcode(set_f32.spirv, spv::OpULessThan) >= 2 &&
+	      count_opcode(set_f32.spirv, spv::OpSelect) >= 4 &&
+	      count_opcode(set_f32.spirv, spv::OpCompositeInsert) == 0 &&
+	      validate_spirv("conf_c3_oob_set_f32", set_f32.spirv));
+}
+
 static bool write_spv_file(const std::string &path, const std::vector<uint32_t> &words)
 {
 	FILE *f = fopen(path.c_str(), "wb");
@@ -1628,6 +1659,7 @@ int main(int argc, char **argv)
 	test_alu_fp8_convert_and_matvec();
 	test_conf_c1_convert_saturate_and_round();
 	test_conf_c2_partial_word_convert();
+	test_conf_c3_element_bounds_check();
 
 	dxil_spv_end_thread_allocator_context();
 
