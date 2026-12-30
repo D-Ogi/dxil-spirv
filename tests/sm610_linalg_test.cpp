@@ -1472,6 +1472,59 @@ static void test_conf_c1_convert_saturate_and_round()
 	      validate_spirv("conf_c1_mv_f32_i8", mv_conv.spirv));
 }
 
+static void test_conf_c2_partial_word_convert()
+{
+	CompileOptions opts;
+
+	auto f32_i8_14 = compile_fixture_ex(linalg_conf_partial_f32_to_i8_n14_dxil,
+	                                    sizeof(linalg_conf_partial_f32_to_i8_n14_dxil), opts);
+	check("conf-c2 [F32->I8 N=14 partial-word]: succeeds, emits 14 RoundEven + 14 BitFieldInsert, passes spirv-val",
+	      f32_i8_14.res == DXIL_SPV_SUCCESS &&
+	      count_glsl_ext_inst(f32_i8_14.spirv, GLSLstd450RoundEven) == 14 &&
+	      count_opcode(f32_i8_14.spirv, spv::OpBitFieldInsert) == 14 &&
+	      validate_spirv("conf_c2_f32_i8_14", f32_i8_14.spirv));
+
+	auto f32_u8_14 = compile_fixture_ex(linalg_conf_partial_f32_to_u8_n14_dxil,
+	                                    sizeof(linalg_conf_partial_f32_to_u8_n14_dxil), opts);
+	check("conf-c2 [F32->U8 N=14 partial-word]: succeeds, emits 14 RoundEven + 14 BitFieldInsert, passes spirv-val",
+	      f32_u8_14.res == DXIL_SPV_SUCCESS &&
+	      count_glsl_ext_inst(f32_u8_14.spirv, GLSLstd450RoundEven) == 14 &&
+	      count_opcode(f32_u8_14.spirv, spv::OpBitFieldInsert) == 14 &&
+	      validate_spirv("conf_c2_f32_u8_14", f32_u8_14.spirv));
+
+	auto f16_i8_14 = compile_fixture_ex(linalg_conf_partial_f16_to_i8_n14_dxil,
+	                                    sizeof(linalg_conf_partial_f16_to_i8_n14_dxil), opts);
+	check("conf-c2 [F16->I8 N=14 partial-word]: succeeds, emits 14 RoundEven + 14 BitFieldInsert, passes spirv-val",
+	      f16_i8_14.res == DXIL_SPV_SUCCESS &&
+	      count_glsl_ext_inst(f16_i8_14.spirv, GLSLstd450RoundEven) == 14 &&
+	      count_opcode(f16_i8_14.spirv, spv::OpBitFieldInsert) == 14 &&
+	      validate_spirv("conf_c2_f16_i8_14", f16_i8_14.spirv));
+
+	auto f16_u8_14 = compile_fixture_ex(linalg_conf_partial_f16_to_u8_n14_dxil,
+	                                    sizeof(linalg_conf_partial_f16_to_u8_n14_dxil), opts);
+	check("conf-c2 [F16->U8 N=14 partial-word]: succeeds, emits 14 RoundEven + 14 BitFieldInsert, passes spirv-val",
+	      f16_u8_14.res == DXIL_SPV_SUCCESS &&
+	      count_glsl_ext_inst(f16_u8_14.spirv, GLSLstd450RoundEven) == 14 &&
+	      count_opcode(f16_u8_14.spirv, spv::OpBitFieldInsert) == 14 &&
+	      validate_spirv("conf_c2_f16_u8_14", f16_u8_14.spirv));
+
+	auto i32_i8_6 = compile_fixture_ex(linalg_conf_partial_i32_to_i8_n6_dxil,
+	                                   sizeof(linalg_conf_partial_i32_to_i8_n6_dxil), opts);
+	check("conf-c2 [I32->I8 N=6 partial-word]: succeeds, emits 6 SClamp + 6 BitFieldInsert, passes spirv-val",
+	      i32_i8_6.res == DXIL_SPV_SUCCESS &&
+	      count_glsl_ext_inst(i32_i8_6.spirv, GLSLstd450SClamp) == 6 &&
+	      count_opcode(i32_i8_6.spirv, spv::OpBitFieldInsert) == 6 &&
+	      validate_spirv("conf_c2_i32_i8_6", i32_i8_6.spirv));
+
+	auto i32_u8_5 = compile_fixture_ex(linalg_conf_partial_i32_to_u8_n5_dxil,
+	                                   sizeof(linalg_conf_partial_i32_to_u8_n5_dxil), opts);
+	check("conf-c2 [I32->U8 N=5 partial-word]: succeeds, emits 5 SClamp + 5 BitFieldInsert, passes spirv-val",
+	      i32_u8_5.res == DXIL_SPV_SUCCESS &&
+	      count_glsl_ext_inst(i32_u8_5.spirv, GLSLstd450SClamp) == 5 &&
+	      count_opcode(i32_u8_5.spirv, spv::OpBitFieldInsert) == 5 &&
+	      validate_spirv("conf_c2_i32_u8_5", i32_u8_5.spirv));
+}
+
 static bool write_spv_file(const std::string &path, const std::vector<uint32_t> &words)
 {
 	FILE *f = fopen(path.c_str(), "wb");
@@ -1574,6 +1627,7 @@ int main(int argc, char **argv)
 	test_hw_dot_f16_matvec();
 	test_alu_fp8_convert_and_matvec();
 	test_conf_c1_convert_saturate_and_round();
+	test_conf_c2_partial_word_convert();
 
 	dxil_spv_end_thread_allocator_context();
 

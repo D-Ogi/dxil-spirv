@@ -788,6 +788,69 @@ static bool resolve_linalg_vector_packing(const llvm::Type *vec_llvm_type,
 	return true;
 }
 
+static bool is_packed_linalg_vector_type(const llvm::Type *vec_llvm_type,
+                                         LinAlgComponentType interp_comp)
+{
+	auto *vt = vec_llvm_type ? llvm::dyn_cast<llvm::VectorType>(vec_llvm_type) : nullptr;
+	if (!vt)
+		return false;
+	const llvm::Type *elem_ty = vt->getVectorElementType();
+	if (!elem_ty || !elem_ty->isIntegerTy() || elem_ty->getIntegerBitWidth() != 32)
+		return false;
+	return interp_comp == LinAlgComponentType::I8 ||
+	       interp_comp == LinAlgComponentType::U8 ||
+	       interp_comp == LinAlgComponentType::F8_E4M3FN ||
+	       interp_comp == LinAlgComponentType::F8_E5M2 ||
+	       interp_comp == LinAlgComponentType::BFloat16;
+}
+
+static bool resolve_linalg_convert_packing(const llvm::Type *src_vec_ty, LinAlgComponentType src_comp,
+                                           const llvm::Type *dst_vec_ty, LinAlgComponentType dst_comp,
+                                           uint32_t *out_src_logical, uint32_t *out_dst_logical)
+{
+	bool src_packed = is_packed_linalg_vector_type(src_vec_ty, src_comp);
+	bool dst_packed = is_packed_linalg_vector_type(dst_vec_ty, dst_comp);
+	uint32_t src_per_lane = 0, src_logical = 0;
+	uint32_t dst_per_lane = 0, dst_logical = 0;
+
+	if (!src_packed && dst_packed)
+	{
+		if (!resolve_linalg_vector_packing(src_vec_ty, src_comp, 0, &src_per_lane, &src_logical))
+			return false;
+		if (!resolve_linalg_vector_packing(dst_vec_ty, dst_comp, src_logical, &dst_per_lane, &dst_logical))
+		{
+			*out_src_logical = src_logical;
+			*out_dst_logical = dst_logical;
+			return false;
+		}
+	}
+	else if (src_packed && !dst_packed)
+	{
+		if (!resolve_linalg_vector_packing(dst_vec_ty, dst_comp, 0, &dst_per_lane, &dst_logical))
+			return false;
+		if (!resolve_linalg_vector_packing(src_vec_ty, src_comp, dst_logical, &src_per_lane, &src_logical))
+		{
+			*out_src_logical = src_logical;
+			*out_dst_logical = dst_logical;
+			return false;
+		}
+	}
+	else
+	{
+		if (!resolve_linalg_vector_packing(src_vec_ty, src_comp, 0, &src_per_lane, &src_logical) ||
+		    !resolve_linalg_vector_packing(dst_vec_ty, dst_comp, 0, &dst_per_lane, &dst_logical))
+		{
+			*out_src_logical = src_logical;
+			*out_dst_logical = dst_logical;
+			return false;
+		}
+	}
+
+	*out_src_logical = src_logical;
+	*out_dst_logical = dst_logical;
+	return src_logical == dst_logical;
+}
+
 static bool resolve_linalg_layout_constant(const llvm::Value *value, uint32_t *out_layout)
 {
 	if (!value || !out_layout)
@@ -1132,12 +1195,12 @@ static bool validate_linalg_op(Converter::Impl &impl, const llvm::CallInst *inst
 		{
 			return false;
 		}
-		uint32_t src_per_lane = 0, src_logical = 0, dst_per_lane = 0, dst_logical = 0;
-		if (!resolve_linalg_vector_packing(instruction->getOperand(1)->getType(),
-		                                   LinAlgComponentType(src_interp), 0, &src_per_lane, &src_logical) ||
-		    !resolve_linalg_vector_packing(instruction->getType(),
-		                                   LinAlgComponentType(dst_interp), 0, &dst_per_lane, &dst_logical) ||
-		    src_logical != dst_logical)
+		uint32_t src_logical = 0, dst_logical = 0;
+		if (!resolve_linalg_convert_packing(instruction->getOperand(1)->getType(),
+		                                    LinAlgComponentType(src_interp),
+		                                    instruction->getType(),
+		                                    LinAlgComponentType(dst_interp),
+		                                    &src_logical, &dst_logical))
 		{
 			LOGE("Linear Algebra %s (opcode %u): incompatible vector types or logical counts (%u vs %u).\n",
 			     rule->name, opcode, src_logical, dst_logical);
@@ -6800,8 +6863,14 @@ static bool emit_linalg_convert(Converter::Impl &impl, const llvm::CallInst *ins
 	auto src_comp = LinAlgComponentType(src_interp_raw);
 	auto dst_comp = LinAlgComponentType(dst_interp_raw);
 
+	uint32_t src_logical = 0, dst_logical = 0;
+	if (!resolve_linalg_convert_packing(instruction->getOperand(1)->getType(), src_comp,
+	                                    instruction->getType(), dst_comp,
+	                                    &src_logical, &dst_logical))
+		return false;
+
 	Vector<spv::Id> unpacked;
-	if (!unpack_linalg_vector(impl, instruction->getOperand(1), src_comp, 0, unpacked))
+	if (!unpack_linalg_vector(impl, instruction->getOperand(1), src_comp, src_logical, unpacked))
 		return false;
 
 	Vector<spv::Id> converted;
