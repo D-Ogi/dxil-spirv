@@ -1556,6 +1556,99 @@ static void test_conf_c3_element_bounds_check()
 	      validate_spirv("conf_c3_oob_set_f32", set_f32.spirv));
 }
 
+struct TgsmCmatMemOp
+{
+	bool is_store = false;
+	uint32_t index = UINT32_MAX;
+	uint32_t stride = UINT32_MAX;
+};
+
+static std::vector<TgsmCmatMemOp> collect_tgsm_cmat_mem_ops(const std::vector<uint32_t> &words)
+{
+	std::vector<std::pair<uint32_t, uint32_t>> const_u32;
+	std::vector<uint32_t> wg_ptr_types;
+	std::vector<std::pair<uint32_t, uint32_t>> wg_chain_last_idx;
+	auto find_u32 = [&](uint32_t id) -> uint32_t {
+		for (const auto &kv : const_u32)
+			if (kv.first == id)
+				return kv.second;
+		return UINT32_MAX;
+	};
+	auto is_wg_ptr_type = [&](uint32_t tid) -> bool {
+		for (uint32_t t : wg_ptr_types)
+			if (t == tid)
+				return true;
+		return false;
+	};
+
+	std::vector<TgsmCmatMemOp> out;
+	for (size_t i = 5; i < words.size(); )
+	{
+		uint32_t wc = words[i] >> 16;
+		uint32_t op = words[i] & 0xffffu;
+		if (wc == 0 || i + wc > words.size())
+			break;
+		if (op == uint32_t(spv::OpTypePointer) && wc >= 4 && words[i + 2] == uint32_t(spv::StorageClassWorkgroup))
+			wg_ptr_types.push_back(words[i + 1]);
+		else if (op == uint32_t(spv::OpConstant) && wc == 4)
+			const_u32.push_back({ words[i + 2], words[i + 3] });
+		else if ((op == uint32_t(spv::OpInBoundsAccessChain) || op == uint32_t(spv::OpAccessChain)) &&
+		         wc >= 5 && is_wg_ptr_type(words[i + 1]))
+			wg_chain_last_idx.push_back({ words[i + 2], words[i + wc - 1] });
+		else if (op == uint32_t(spv::OpCooperativeMatrixLoadKHR) && wc >= 6)
+		{
+			uint32_t ptr = words[i + 3];
+			for (const auto &ch : wg_chain_last_idx)
+			{
+				if (ch.first == ptr)
+				{
+					out.push_back({ false, find_u32(ch.second), find_u32(words[i + 5]) });
+					break;
+				}
+			}
+		}
+		else if (op == uint32_t(spv::OpCooperativeMatrixStoreKHR) && wc >= 5)
+		{
+			uint32_t ptr = words[i + 1];
+			for (const auto &ch : wg_chain_last_idx)
+			{
+				if (ch.first == ptr)
+				{
+					out.push_back({ true, find_u32(ch.second), find_u32(words[i + 4]) });
+					break;
+				}
+			}
+		}
+		i += wc;
+	}
+	return out;
+}
+
+static void test_conf_c4_tgsm_element_scaling()
+{
+	CompileOptions opts;
+
+	auto i8_tgsm = compile_fixture_ex(linalg_conf_tgsm_i8_offset_padded_dxil,
+	                                  sizeof(linalg_conf_tgsm_i8_offset_padded_dxil), opts);
+	auto i8_ops = collect_tgsm_cmat_mem_ops(i8_tgsm.spirv);
+	check("conf-c4 [TGSM int + I8 offset=512 stride=128/192]: scales to word offset=128 and strides=32/48, passes spirv-val",
+	      i8_tgsm.res == DXIL_SPV_SUCCESS &&
+	      i8_ops.size() == 2 &&
+	      !i8_ops[0].is_store && i8_ops[0].index == 128 && i8_ops[0].stride == 32 &&
+	      !i8_ops[1].is_store && i8_ops[1].index == 128 && i8_ops[1].stride == 48 &&
+	      validate_spirv("conf_c4_tgsm_i8", i8_tgsm.spirv));
+
+	auto f16_tgsm = compile_fixture_ex(linalg_conf_tgsm_f16_in_u32_dxil,
+	                                   sizeof(linalg_conf_tgsm_f16_in_u32_dxil), opts);
+	auto f16_ops = collect_tgsm_cmat_mem_ops(f16_tgsm.spirv);
+	check("conf-c4 [TGSM uint + F16 offset=32/64 stride=16]: scales to word offset=16/32 and stride=8, passes spirv-val",
+	      f16_tgsm.res == DXIL_SPV_SUCCESS &&
+	      f16_ops.size() == 2 &&
+	      !f16_ops[0].is_store && f16_ops[0].index == 16 && f16_ops[0].stride == 8 &&
+	      f16_ops[1].is_store && f16_ops[1].index == 32 && f16_ops[1].stride == 8 &&
+	      validate_spirv("conf_c4_tgsm_f16", f16_tgsm.spirv));
+}
+
 static bool write_spv_file(const std::string &path, const std::vector<uint32_t> &words)
 {
 	FILE *f = fopen(path.c_str(), "wb");
@@ -1660,6 +1753,7 @@ int main(int argc, char **argv)
 	test_conf_c1_convert_saturate_and_round();
 	test_conf_c2_partial_word_convert();
 	test_conf_c3_element_bounds_check();
+	test_conf_c4_tgsm_element_scaling();
 
 	dxil_spv_end_thread_allocator_context();
 

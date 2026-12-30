@@ -2027,13 +2027,130 @@ static spv::Id get_u32_index_id(Converter::Impl &impl, const llvm::Value *val)
 	return id;
 }
 
+static uint32_t tgsm_spv_element_byte_size(const spv::Builder &builder, spv::Id elem_spv_type)
+{
+	if (!elem_spv_type)
+		return 0;
+	if (builder.isVectorType(elem_spv_type))
+		return (unsigned(builder.getScalarTypeWidth(elem_spv_type)) / 8u) *
+		       unsigned(builder.getNumTypeComponents(elem_spv_type));
+	if (builder.isScalarType(elem_spv_type))
+		return unsigned(builder.getScalarTypeWidth(elem_spv_type)) / 8u;
+	return 0;
+}
+
+static bool scale_tgsm_const_count(uint64_t raw, uint32_t mat_elem_bytes,
+                                   uint32_t storage_elem_bytes, uint64_t *out_scaled)
+{
+	if (mat_elem_bytes == 0 || storage_elem_bytes == 0)
+		return false;
+	if (storage_elem_bytes == mat_elem_bytes)
+	{
+		*out_scaled = raw;
+		return true;
+	}
+	if (storage_elem_bytes > mat_elem_bytes)
+	{
+		if ((storage_elem_bytes % mat_elem_bytes) != 0)
+			return false;
+		uint32_t ratio = storage_elem_bytes / mat_elem_bytes;
+		if ((raw % ratio) != 0)
+		{
+			LOGE("Linear Algebra memory operation: groupshared offset/stride %llu is not aligned to %u-byte storage elements.\n",
+			     static_cast<unsigned long long>(raw), storage_elem_bytes);
+			return false;
+		}
+		*out_scaled = raw / ratio;
+		return true;
+	}
+	if ((mat_elem_bytes % storage_elem_bytes) != 0)
+		return false;
+	uint32_t ratio = mat_elem_bytes / storage_elem_bytes;
+	if (raw > UINT32_MAX / ratio)
+	{
+		LOGE("Linear Algebra memory operation: scaled groupshared offset/stride overflows uint32.\n");
+		return false;
+	}
+	*out_scaled = raw * ratio;
+	return true;
+}
+
+static spv::Id scale_tgsm_matrix_count_to_storage(Converter::Impl &impl,
+                                                  const llvm::Value *val,
+                                                  uint32_t mat_elem_bytes,
+                                                  uint32_t storage_elem_bytes)
+{
+	auto &builder = impl.builder();
+	if (auto *ci = llvm::dyn_cast<llvm::ConstantInt>(val))
+	{
+		uint64_t scaled = 0;
+		if (!scale_tgsm_const_count(ci->getUniqueInteger().getZExtValue(),
+		                            mat_elem_bytes, storage_elem_bytes, &scaled) ||
+		    scaled > UINT32_MAX)
+			return 0;
+		return builder.makeUintConstant(uint32_t(scaled));
+	}
+
+	spv::Id id = get_u32_index_id(impl, val);
+	if (!id)
+		return 0;
+	if (mat_elem_bytes == storage_elem_bytes)
+		return id;
+
+	spv::Id u32_type = builder.makeUintType(32);
+	if (storage_elem_bytes > mat_elem_bytes)
+	{
+		if ((storage_elem_bytes % mat_elem_bytes) != 0)
+			return 0;
+		uint32_t ratio = storage_elem_bytes / mat_elem_bytes;
+		if ((ratio & (ratio - 1u)) == 0u)
+		{
+			uint32_t shift = 0;
+			while ((1u << shift) < ratio)
+				shift++;
+			auto *shr = impl.allocate(spv::OpShiftRightLogical, u32_type);
+			shr->add_id(id);
+			shr->add_id(builder.makeUintConstant(shift));
+			impl.add(shr);
+			return shr->id;
+		}
+		auto *div = impl.allocate(spv::OpUDiv, u32_type);
+		div->add_id(id);
+		div->add_id(builder.makeUintConstant(ratio));
+		impl.add(div);
+		return div->id;
+	}
+
+	if ((mat_elem_bytes % storage_elem_bytes) != 0)
+		return 0;
+	uint32_t ratio = mat_elem_bytes / storage_elem_bytes;
+	if ((ratio & (ratio - 1u)) == 0u)
+	{
+		uint32_t shift = 0;
+		while ((1u << shift) < ratio)
+			shift++;
+		auto *shl = impl.allocate(spv::OpShiftLeftLogical, u32_type);
+		shl->add_id(id);
+		shl->add_id(builder.makeUintConstant(shift));
+		impl.add(shl);
+		return shl->id;
+	}
+	auto *mul = impl.allocate(spv::OpIMul, u32_type);
+	mul->add_id(id);
+	mul->add_id(builder.makeUintConstant(ratio));
+	impl.add(mul);
+	return mul->id;
+}
+
 static spv::Id build_linalg_tgsm_access_chain(Converter::Impl &impl,
                                               const llvm::Value *memory_val,
-                                              const llvm::Value *offset_val)
+                                              const llvm::Value *offset_val,
+                                              uint32_t mat_elem_bytes,
+                                              uint32_t *out_storage_elem_bytes)
 {
 	auto &builder = impl.builder();
 	auto *ptr_type = llvm::dyn_cast<llvm::PointerType>(memory_val->getType());
-	if (!ptr_type)
+	if (!ptr_type || mat_elem_bytes == 0)
 		return 0;
 
 	const llvm::Type *pointee_type = ptr_type->getPointerElementType();
@@ -2043,10 +2160,15 @@ static spv::Id build_linalg_tgsm_access_chain(Converter::Impl &impl,
 	/* Direct array pointer [N x T] addrspace(3)* */
 	if (auto *arr_type = llvm::dyn_cast<llvm::ArrayType>(pointee_type))
 	{
-		spv::Id off_id = get_u32_index_id(impl, offset_val);
+		spv::Id elem_spv_type = get_tgsm_element_spv_type(impl, memory_val, arr_type->getArrayElementType());
+		uint32_t storage_elem_bytes = tgsm_spv_element_byte_size(builder, elem_spv_type);
+		if (storage_elem_bytes == 0)
+			return 0;
+		spv::Id off_id = scale_tgsm_matrix_count_to_storage(impl, offset_val, mat_elem_bytes, storage_elem_bytes);
 		if (!off_id)
 			return 0;
-		spv::Id elem_spv_type = get_tgsm_element_spv_type(impl, memory_val, arr_type->getArrayElementType());
+		if (out_storage_elem_bytes)
+			*out_storage_elem_bytes = storage_elem_bytes;
 		auto *chain = impl.allocate(spv::OpInBoundsAccessChain,
 		                            builder.makePointer(spv::StorageClassWorkgroup, elem_spv_type));
 		chain->add_id(impl.get_id_for_value(memory_val));
@@ -2055,9 +2177,18 @@ static spv::Id build_linalg_tgsm_access_chain(Converter::Impl &impl,
 		return chain->id;
 	}
 
+	spv::Id direct_elem_spv_type = get_tgsm_element_spv_type(impl, memory_val, pointee_type);
+	uint32_t direct_storage_bytes = tgsm_spv_element_byte_size(builder, direct_elem_spv_type);
+
 	/* Scalar/vector element pointer with zero offset and already-emitted instruction GEP: reuse directly. */
 	if (zero_offset && !llvm::isa<llvm::ConstantExpr>(memory_val))
+	{
+		if (direct_storage_bytes == 0)
+			return 0;
+		if (out_storage_elem_bytes)
+			*out_storage_elem_bytes = direct_storage_bytes;
 		return impl.get_id_for_value(memory_val);
+	}
 
 	/* Unwrap GEP / ConstantExpr GEP back to the enclosing array so we can fold/add element offset. */
 	const llvm::Value *gep_base = nullptr;
@@ -2065,7 +2196,13 @@ static spv::Id build_linalg_tgsm_access_chain(Converter::Impl &impl,
 	if (!extract_gep_operands(memory_val, &gep_base, indices) || indices.size() < 2)
 	{
 		if (zero_offset)
+		{
+			if (direct_storage_bytes == 0)
+				return 0;
+			if (out_storage_elem_bytes)
+				*out_storage_elem_bytes = direct_storage_bytes;
 			return impl.get_id_for_value(memory_val);
+		}
 		LOGE("Linear Algebra memory operation: non-zero offset requires a groupshared array GEP.\n");
 		return 0;
 	}
@@ -2106,10 +2243,23 @@ static spv::Id build_linalg_tgsm_access_chain(Converter::Impl &impl,
 	if (!llvm::isa<llvm::ArrayType>(cur_type))
 	{
 		if (zero_offset)
+		{
+			if (direct_storage_bytes == 0)
+				return 0;
+			if (out_storage_elem_bytes)
+				*out_storage_elem_bytes = direct_storage_bytes;
 			return impl.get_id_for_value(memory_val);
+		}
 		LOGE("Linear Algebra memory operation: non-zero offset requires indexing into a groupshared array.\n");
 		return 0;
 	}
+
+	spv::Id elem_spv_type = get_tgsm_element_spv_type(impl, gep_base, pointee_type);
+	uint32_t storage_elem_bytes = tgsm_spv_element_byte_size(builder, elem_spv_type);
+	if (storage_elem_bytes == 0)
+		return 0;
+	if (out_storage_elem_bytes)
+		*out_storage_elem_bytes = storage_elem_bytes;
 
 	const llvm::Value *last_idx = indices.back();
 	auto *last_ci = llvm::dyn_cast<llvm::ConstantInt>(last_idx);
@@ -2118,7 +2268,10 @@ static spv::Id build_linalg_tgsm_access_chain(Converter::Impl &impl,
 	if (last_ci && const_off)
 	{
 		uint64_t base_u64 = last_ci->getUniqueInteger().getZExtValue();
-		uint64_t off_u64 = const_off->getUniqueInteger().getZExtValue();
+		uint64_t off_u64 = 0;
+		if (!scale_tgsm_const_count(const_off->getUniqueInteger().getZExtValue(),
+		                            mat_elem_bytes, storage_elem_bytes, &off_u64))
+			return 0;
 		if (base_u64 > UINT32_MAX || off_u64 > UINT32_MAX || base_u64 > UINT32_MAX - off_u64)
 		{
 			LOGE("Linear Algebra memory operation: groupshared element offset overflows uint32.\n");
@@ -2128,7 +2281,7 @@ static spv::Id build_linalg_tgsm_access_chain(Converter::Impl &impl,
 	}
 	else if (last_ci && last_ci->getUniqueInteger().getZExtValue() == 0)
 	{
-		final_idx_id = get_u32_index_id(impl, offset_val);
+		final_idx_id = scale_tgsm_matrix_count_to_storage(impl, offset_val, mat_elem_bytes, storage_elem_bytes);
 		if (!final_idx_id)
 			return 0;
 	}
@@ -2141,7 +2294,7 @@ static spv::Id build_linalg_tgsm_access_chain(Converter::Impl &impl,
 	else
 	{
 		spv::Id last_u32 = get_u32_index_id(impl, last_idx);
-		spv::Id off_u32 = get_u32_index_id(impl, offset_val);
+		spv::Id off_u32 = scale_tgsm_matrix_count_to_storage(impl, offset_val, mat_elem_bytes, storage_elem_bytes);
 		if (!last_u32 || !off_u32)
 			return 0;
 		auto *add_op = impl.allocate(spv::OpIAdd, builder.makeUintType(32));
@@ -2151,7 +2304,6 @@ static spv::Id build_linalg_tgsm_access_chain(Converter::Impl &impl,
 		final_idx_id = add_op->id;
 	}
 
-	spv::Id elem_spv_type = get_tgsm_element_spv_type(impl, gep_base, pointee_type);
 	auto *chain = impl.allocate(spv::OpInBoundsAccessChain,
 	                            builder.makePointer(spv::StorageClassWorkgroup, elem_spv_type));
 	chain->add_id(impl.get_id_for_value(gep_base));
@@ -2321,7 +2473,8 @@ static bool emit_linalg_store_to_descriptor(Converter::Impl &impl, const llvm::C
 static bool emit_linalg_load_from_memory(Converter::Impl &impl, const llvm::CallInst *instruction,
                                          const LinAlgModuleTypes &types)
 {
-	if (!types.find(instruction->getType()))
+	const LinAlgMatrixType *mat = types.find(instruction->getType());
+	if (!mat)
 		return false;
 
 	uint32_t layout_raw = 0;
@@ -2332,8 +2485,17 @@ static bool emit_linalg_load_from_memory(Converter::Impl &impl, const llvm::Call
 	if (!mat_type_id)
 		return false;
 
-	spv::Id ptr_id = build_linalg_tgsm_access_chain(impl, instruction->getOperand(1), instruction->getOperand(2));
+	uint32_t mat_elem_bytes = linalg_component_byte_size(LinAlgComponentType(mat->component));
+	uint32_t storage_elem_bytes = 0;
+	spv::Id ptr_id = build_linalg_tgsm_access_chain(impl, instruction->getOperand(1),
+	                                                instruction->getOperand(2),
+	                                                mat_elem_bytes, &storage_elem_bytes);
 	if (!ptr_id)
+		return false;
+
+	spv::Id stride_id = scale_tgsm_matrix_count_to_storage(impl, instruction->getOperand(3),
+	                                                       mat_elem_bytes, storage_elem_bytes);
+	if (!stride_id)
 		return false;
 
 	auto &builder = impl.builder();
@@ -2344,7 +2506,7 @@ static bool emit_linalg_load_from_memory(Converter::Impl &impl, const llvm::Call
 	auto *load = impl.allocate(spv::OpCooperativeMatrixLoadKHR, instruction, mat_type_id);
 	load->add_id(ptr_id);
 	load->add_id(builder.makeUintConstant(uint32_t(spv_layout)));
-	load->add_id(impl.get_id_for_value(instruction->getOperand(3)));
+	load->add_id(stride_id);
 	bool non_private = impl.execution_mode_meta.memory_model == spv::MemoryModelVulkan;
 	add_vkmm_access_qualifiers(impl, load, { non_private, false, spv::ScopeWorkgroup });
 	impl.add(load);
@@ -2355,15 +2517,25 @@ static bool emit_linalg_store_to_memory(Converter::Impl &impl, const llvm::CallI
                                         const LinAlgModuleTypes &types)
 {
 	const llvm::Value *mat_val = instruction->getOperand(1);
-	if (!types.find(mat_val->getType()))
+	const LinAlgMatrixType *mat = types.find(mat_val->getType());
+	if (!mat)
 		return false;
 
 	uint32_t layout_raw = 0;
 	if (!resolve_linalg_layout_constant(instruction->getOperand(5), &layout_raw))
 		return false;
 
-	spv::Id ptr_id = build_linalg_tgsm_access_chain(impl, instruction->getOperand(2), instruction->getOperand(3));
+	uint32_t mat_elem_bytes = linalg_component_byte_size(LinAlgComponentType(mat->component));
+	uint32_t storage_elem_bytes = 0;
+	spv::Id ptr_id = build_linalg_tgsm_access_chain(impl, instruction->getOperand(2),
+	                                                instruction->getOperand(3),
+	                                                mat_elem_bytes, &storage_elem_bytes);
 	if (!ptr_id)
+		return false;
+
+	spv::Id stride_id = scale_tgsm_matrix_count_to_storage(impl, instruction->getOperand(4),
+	                                                       mat_elem_bytes, storage_elem_bytes);
+	if (!stride_id)
 		return false;
 
 	auto &builder = impl.builder();
@@ -2375,7 +2547,7 @@ static bool emit_linalg_store_to_memory(Converter::Impl &impl, const llvm::CallI
 	store->add_id(ptr_id);
 	store->add_id(impl.get_id_for_value(mat_val));
 	store->add_id(builder.makeUintConstant(uint32_t(spv_layout)));
-	store->add_id(impl.get_id_for_value(instruction->getOperand(4)));
+	store->add_id(stride_id);
 	bool non_private = impl.execution_mode_meta.memory_model == spv::MemoryModelVulkan;
 	add_vkmm_access_qualifiers(impl, store, { non_private, false, spv::ScopeWorkgroup });
 	impl.add(store);
