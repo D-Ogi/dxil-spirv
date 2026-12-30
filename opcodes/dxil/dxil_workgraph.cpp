@@ -850,24 +850,6 @@ static bool emit_payload_pointer_resolve(Converter::Impl &impl, spv::Id linear_n
 	return true;
 }
 
-static spv::Id emit_dispatch_bit_count(Converter::Impl &impl, spv::Id count_minus_1)
-{
-	auto &builder = impl.builder();
-	spv::Id u32_type = builder.makeUintType(32);
-	auto *bits = impl.allocate(spv::OpExtInst, u32_type);
-	bits->add_id(impl.glsl_std450_ext);
-	bits->add_literal(GLSLstd450FindUMsb);
-	bits->add_id(count_minus_1);
-	impl.add(bits);
-
-	auto *plus1 = impl.allocate(spv::OpIAdd, u32_type);
-	plus1->add_id(bits->id);
-	plus1->add_id(builder.makeUintConstant(1));
-	impl.add(plus1);
-
-	return plus1->id;
-}
-
 static CFGNode *emit_workgraph_dispatcher_path_broadcast_static_payload(
 	Converter::Impl &impl, CFGNode *path, spv::Id main_entry_id)
 {
@@ -910,21 +892,25 @@ static CFGNode *emit_workgraph_dispatcher_path_broadcast_amplified(
 {
 	impl.current_block = &path->ir.operations;
 	auto &builder = impl.builder();
+	spv::Id bool_type = builder.makeBoolType();
 	spv::Id u32_type = builder.makeUintType(32);
 	spv::Id u64_type = builder.makeUintType(64);
 	spv::Id uvec3_type = builder.makeVectorType(u32_type, 3);
 	spv::Id real_workgroup_var_id = emit_real_workgroup_id(impl);
 
-	// Load gl_WorkGroupID.
+	// Load gl_WorkGroupID.z.
 	auto *load_wg = impl.allocate(spv::OpLoad, uvec3_type);
 	load_wg->add_id(real_workgroup_var_id);
 	impl.add(load_wg);
 
-	// gl_WorkGroupID.z.
 	auto *dispatch_z = impl.allocate(spv::OpCompositeExtract, u32_type);
 	dispatch_z->add_id(load_wg->id);
 	dispatch_z->add_literal(2);
 	impl.add(dispatch_z);
+
+	auto *dispatch_z_u64 = impl.allocate(spv::OpUConvert, u64_type);
+	dispatch_z_u64->add_id(dispatch_z->id);
+	impl.add(dispatch_z_u64);
 
 	spv::Id num_workgroups_var_id = impl.spirv_module.get_builtin_shader_input(spv::BuiltInNumWorkgroups);
 	auto *num_workgroups = impl.allocate(spv::OpLoad, uvec3_type);
@@ -936,22 +922,14 @@ static CFGNode *emit_workgraph_dispatcher_path_broadcast_amplified(
 	num_workgroups_z->add_literal(2);
 	impl.add(num_workgroups_z);
 
-	// The grid size is embedded in the payload itself.
-	spv::Id target_dispatch_grid_minus_1[3] = {};
-	spv::Id workgroup_bit_offset[3] = {};
-	spv::Id workgroup_bit_count[3] = {};
-	bool dimension_is_trivial[3] = {};
-	spv::Id upper_dimension_size_id = 0;
-	spv::Id target_amplification_rate_id = 0;
-	spv::Id workgroup_size_id = 0;
+	auto *num_workgroups_z_u64 = impl.allocate(spv::OpUConvert, u64_type);
+	num_workgroups_z_u64->add_id(num_workgroups_z->id);
+	impl.add(num_workgroups_z_u64);
 
-	if (!impl.glsl_std450_ext)
-		impl.glsl_std450_ext = builder.import("GLSL.std.450");
+	spv::Id target_dispatch_grid[3] = {};
 
 	if (broadcast_has_max_grid && impl.node_input.dispatch_grid.count)
 	{
-		spv::Id target_dispatch_grid[3];
-
 		auto *load_bda = impl.allocate(spv::OpLoad, u64_type);
 		load_bda->add_id(impl.node_input.private_bda_var_id);
 		impl.add(load_bda);
@@ -1000,120 +978,231 @@ static CFGNode *emit_workgraph_dispatcher_path_broadcast_amplified(
 				impl.add(ext);
 				target_dispatch_grid[i] = ext->id;
 			}
-
-			auto *sub = impl.allocate(spv::OpISub, u32_type);
-			sub->add_id(target_dispatch_grid[i]);
-			sub->add_id(builder.makeUintConstant(1));
-			impl.add(sub);
-
-			target_dispatch_grid_minus_1[i] = sub->id;
-			workgroup_bit_count[i] = emit_dispatch_bit_count(impl, target_dispatch_grid_minus_1[i]);
 		}
-
-		upper_dimension_size_id = target_dispatch_grid[impl.node_input.dispatch_grid.count - 1];
 
 		for (uint32_t i = impl.node_input.dispatch_grid.count; i < 3; i++)
-		{
-			target_dispatch_grid_minus_1[i] = builder.makeUintConstant(0);
-			workgroup_bit_count[i] = builder.makeUintConstant(0);
-			dimension_is_trivial[i] = true;
-		}
+			target_dispatch_grid[i] = builder.makeUintConstant(1);
 	}
 	else
 	{
 		for (uint32_t i = 0; i < 3; i++)
-			target_dispatch_grid_minus_1[i] = impl.node_input.max_broadcast_grid_minus_1_id[i];
+			target_dispatch_grid[i] = impl.node_input.max_broadcast_grid_id[i];
 	}
 
-	if (broadcast_has_max_grid && impl.node_input.dispatch_grid.count)
-	{
-		workgroup_bit_offset[0] = builder.makeUintConstant(0);
-		workgroup_bit_offset[1] = workgroup_bit_count[0];
-		auto *count_add = impl.allocate(spv::OpIAdd, u32_type);
-		count_add->add_id(workgroup_bit_count[0]);
-		count_add->add_id(workgroup_bit_count[1]);
-		impl.add(count_add);
-		workgroup_bit_offset[2] = count_add->id;
+	// Explicit empty-grid guard before any division or modulo.
+	auto *gx_zero = impl.allocate(spv::OpIEqual, bool_type);
+	gx_zero->add_id(target_dispatch_grid[0]);
+	gx_zero->add_id(builder.makeUintConstant(0));
+	impl.add(gx_zero);
 
-		// We want to avoid expensive non-constant udivs if we can help it.
-		auto *shift = impl.allocate(spv::OpShiftLeftLogical, u32_type);
-		shift->add_id(upper_dimension_size_id);
-		shift->add_id(workgroup_bit_offset[impl.node_input.dispatch_grid.count - 1]);
-		impl.add(shift);
-		target_amplification_rate_id = shift->id;
+	auto *gy_zero = impl.allocate(spv::OpIEqual, bool_type);
+	gy_zero->add_id(target_dispatch_grid[1]);
+	gy_zero->add_id(builder.makeUintConstant(0));
+	impl.add(gy_zero);
 
-		workgroup_size_id = impl.build_vector(u32_type, target_dispatch_grid_minus_1, 3);
+	auto *gz_zero = impl.allocate(spv::OpIEqual, bool_type);
+	gz_zero->add_id(target_dispatch_grid[2]);
+	gz_zero->add_id(builder.makeUintConstant(0));
+	impl.add(gz_zero);
 
-		Operation *is_any_zero;
+	auto *xy_zero = impl.allocate(spv::OpLogicalOr, bool_type);
+	xy_zero->add_id(gx_zero->id);
+	xy_zero->add_id(gy_zero->id);
+	impl.add(xy_zero);
 
-		if (impl.node_input.dispatch_grid.count > 1)
-		{
-			auto *is_zero = impl.allocate(
-				spv::OpSLessThan, builder.makeVectorType(builder.makeBoolType(), impl.node_input.dispatch_grid.count));
+	auto *is_empty = impl.allocate(spv::OpLogicalOr, bool_type);
+	is_empty->add_id(xy_zero->id);
+	is_empty->add_id(gz_zero->id);
+	impl.add(is_empty);
 
-			if (impl.node_input.dispatch_grid.count == 3)
-				is_zero->add_id(workgroup_size_id);
-			else
-				is_zero->add_id(impl.build_vector(u32_type, target_dispatch_grid_minus_1, impl.node_input.dispatch_grid.count));
-
-			is_zero->add_id(impl.build_splat_constant_vector(u32_type, builder.makeUintConstant(0),
-			                                                 impl.node_input.dispatch_grid.count));
-			impl.add(is_zero);
-
-			is_any_zero = impl.allocate(spv::OpAny, builder.makeBoolType());
-			is_any_zero->add_id(is_zero->id);
-			impl.add(is_any_zero);
-		}
-		else
-		{
-			is_any_zero = impl.allocate(spv::OpSLessThan, builder.makeBoolType());
-			is_any_zero->add_id(target_dispatch_grid_minus_1[0]);
-			is_any_zero->add_id(builder.makeUintConstant(0));
-			impl.add(is_any_zero);
-		}
-
-		auto *select_rate = impl.allocate(spv::OpSelect, u32_type);
-		select_rate->add_id(is_any_zero->id);
-		select_rate->add_id(builder.makeUintConstant(0));
-		select_rate->add_id(target_amplification_rate_id);
-		impl.add(select_rate);
-
-		target_amplification_rate_id = select_rate->id;
-	}
-	else
-	{
-		spv::Id amp_xy = builder.createSpecConstantOp(
-			spv::OpIMul, u32_type,
-			{ impl.node_input.max_broadcast_grid_id[0], impl.node_input.max_broadcast_grid_id[1] }, {});
-
-		target_amplification_rate_id = builder.createSpecConstantOp(
-			spv::OpIMul, u32_type,
-			{ amp_xy, impl.node_input.max_broadcast_grid_id[2] }, {});
-	}
-
-	// Loop over target_amplification_rate_id.
+	auto *grid_nonempty = pool.create_node();
+	auto *slice_load = pool.create_node();
+	auto *slice_merge = pool.create_node();
 	auto *loop_header = pool.create_node();
 	auto *loop_body = pool.create_node();
 	auto *loop_continue = pool.create_node();
 	auto *loop_merge = pool.create_node();
+	auto *done_block = pool.create_node();
+	path->name = "path";
+	grid_nonempty->name = "grid-nonempty";
+	slice_load->name = "slice-load";
+	slice_merge->name = "slice-merge";
 	loop_header->name = "loop-header";
 	loop_body->name = "loop-body";
 	loop_continue->name = "loop-continue";
 	loop_merge->name = "loop-merge";
-	path->name = "path";
+	done_block->name = "done";
 
-	path->ir.terminator.type = Terminator::Type::Branch;
-	path->ir.terminator.direct_block = loop_header;
-	path->add_branch(loop_header);
+	path->ir.terminator.type = Terminator::Type::Condition;
+	path->ir.terminator.conditional_id = is_empty->id;
+	path->ir.terminator.true_block = done_block;
+	path->ir.terminator.false_block = grid_nonempty;
+	path->add_branch(done_block);
+	path->add_branch(grid_nonempty);
 
-	// Bit-extract the real workgroup size.
-	// Reroll the dispatch grid into a 3-dimensional vector.
-	spv::Id amp_id = builder.getUniqueId();
-	builder.addName(amp_id, "amplification_index");
+	// Optional sub-grid slice from NodeBroadcastSliceBDA:
+	// struct vkd3d_wg_broadcast_slice { uint64_t group_start; uint32_t group_count; uint32_t flags; };
+	// A null BDA or group_count == 0 runs the unsliced full grid [0, gx * gy * gz).
+	impl.current_block = &grid_nonempty->ir.operations;
+	spv::Id slice_ptr_id = emit_load_node_input_push_parameter(
+	    impl, NodeBroadcastSliceBDA, impl.node_input.u32_array_ptr_type_id);
+	auto *slice_addr_op = impl.allocate(spv::OpConvertPtrToU, u64_type);
+	slice_addr_op->add_id(slice_ptr_id);
+	impl.add(slice_addr_op);
 
-	auto *dispatch_increment = impl.allocate(spv::OpIAdd, u32_type);
-	dispatch_increment->add_id(amp_id);
-	dispatch_increment->add_id(num_workgroups_z->id);
+	auto *has_slice_bda = impl.allocate(spv::OpINotEqual, bool_type);
+	has_slice_bda->add_id(slice_addr_op->id);
+	has_slice_bda->add_id(builder.makeUint64Constant(0));
+	impl.add(has_slice_bda);
+
+	grid_nonempty->ir.terminator.type = Terminator::Type::Condition;
+	grid_nonempty->ir.terminator.conditional_id = has_slice_bda->id;
+	grid_nonempty->ir.terminator.true_block = slice_load;
+	grid_nonempty->ir.terminator.false_block = slice_merge;
+	grid_nonempty->add_branch(slice_load);
+	grid_nonempty->add_branch(slice_merge);
+
+	impl.current_block = &slice_load->ir.operations;
+	spv::Id u32_psb_ptr_type = builder.makePointer(spv::StorageClassPhysicalStorageBuffer, u32_type);
+	auto load_slice_word = [&](uint32_t word_index) -> spv::Id {
+		auto *chain = impl.allocate(spv::OpAccessChain, u32_psb_ptr_type);
+		chain->add_id(slice_ptr_id);
+		chain->add_id(builder.makeUintConstant(0));
+		chain->add_id(builder.makeUintConstant(word_index));
+		impl.add(chain);
+
+		auto *ld = impl.allocate(spv::OpLoad, u32_type);
+		ld->add_id(chain->id);
+		ld->add_literal(spv::MemoryAccessAlignedMask);
+		ld->add_literal(sizeof(uint32_t));
+		impl.add(ld);
+		return ld->id;
+	};
+
+	spv::Id slice_start_lo = load_slice_word(0);
+	spv::Id slice_start_hi = load_slice_word(1);
+	spv::Id slice_count_loaded = load_slice_word(2);
+
+	auto *start_lo_u64 = impl.allocate(spv::OpUConvert, u64_type);
+	start_lo_u64->add_id(slice_start_lo);
+	impl.add(start_lo_u64);
+
+	auto *start_hi_u64 = impl.allocate(spv::OpUConvert, u64_type);
+	start_hi_u64->add_id(slice_start_hi);
+	impl.add(start_hi_u64);
+
+	auto *start_hi_shifted = impl.allocate(spv::OpShiftLeftLogical, u64_type);
+	start_hi_shifted->add_id(start_hi_u64->id);
+	start_hi_shifted->add_id(builder.makeUint64Constant(32));
+	impl.add(start_hi_shifted);
+
+	auto *slice_start_loaded = impl.allocate(spv::OpBitwiseOr, u64_type);
+	slice_start_loaded->add_id(start_lo_u64->id);
+	slice_start_loaded->add_id(start_hi_shifted->id);
+	impl.add(slice_start_loaded);
+
+	slice_load->ir.terminator.type = Terminator::Type::Branch;
+	slice_load->ir.terminator.direct_block = slice_merge;
+	slice_load->add_branch(slice_merge);
+
+	impl.current_block = &slice_merge->ir.operations;
+	PHI slice_start_phi;
+	slice_start_phi.id = builder.getUniqueId();
+	slice_start_phi.type_id = u64_type;
+	slice_start_phi.incoming.push_back({ grid_nonempty, builder.makeUint64Constant(0) });
+	slice_start_phi.incoming.push_back({ slice_load, slice_start_loaded->id });
+	spv::Id slice_start_id = slice_start_phi.id;
+	slice_merge->ir.phi.push_back(std::move(slice_start_phi));
+
+	PHI slice_count_phi;
+	slice_count_phi.id = builder.getUniqueId();
+	slice_count_phi.type_id = u32_type;
+	slice_count_phi.incoming.push_back({ grid_nonempty, builder.makeUintConstant(0) });
+	slice_count_phi.incoming.push_back({ slice_load, slice_count_loaded });
+	spv::Id slice_count_id = slice_count_phi.id;
+	slice_merge->ir.phi.push_back(std::move(slice_count_phi));
+
+	auto *gx_u64 = impl.allocate(spv::OpUConvert, u64_type);
+	gx_u64->add_id(target_dispatch_grid[0]);
+	impl.add(gx_u64);
+
+	auto *gy_u64 = impl.allocate(spv::OpUConvert, u64_type);
+	gy_u64->add_id(target_dispatch_grid[1]);
+	impl.add(gy_u64);
+
+	auto *gz_u64 = impl.allocate(spv::OpUConvert, u64_type);
+	gz_u64->add_id(target_dispatch_grid[2]);
+	impl.add(gz_u64);
+
+	auto *gxy_u64 = impl.allocate(spv::OpIMul, u64_type);
+	gxy_u64->add_id(gx_u64->id);
+	gxy_u64->add_id(gy_u64->id);
+	impl.add(gxy_u64);
+
+	auto *total_u64 = impl.allocate(spv::OpIMul, u64_type);
+	total_u64->add_id(gxy_u64->id);
+	total_u64->add_id(gz_u64->id);
+	impl.add(total_u64);
+
+	auto *use_slice = impl.allocate(spv::OpINotEqual, bool_type);
+	use_slice->add_id(slice_count_id);
+	use_slice->add_id(builder.makeUintConstant(0));
+	impl.add(use_slice);
+
+	auto *eff_start = impl.allocate(spv::OpSelect, u64_type);
+	eff_start->add_id(use_slice->id);
+	eff_start->add_id(slice_start_id);
+	eff_start->add_id(builder.makeUint64Constant(0));
+	impl.add(eff_start);
+
+	auto *has_rem = impl.allocate(spv::OpUGreaterThan, bool_type);
+	has_rem->add_id(total_u64->id);
+	has_rem->add_id(eff_start->id);
+	impl.add(has_rem);
+
+	auto *raw_rem = impl.allocate(spv::OpISub, u64_type);
+	raw_rem->add_id(total_u64->id);
+	raw_rem->add_id(eff_start->id);
+	impl.add(raw_rem);
+
+	auto *rem = impl.allocate(spv::OpSelect, u64_type);
+	rem->add_id(has_rem->id);
+	rem->add_id(raw_rem->id);
+	rem->add_id(builder.makeUint64Constant(0));
+	impl.add(rem);
+
+	auto *slice_count_u64 = impl.allocate(spv::OpUConvert, u64_type);
+	slice_count_u64->add_id(slice_count_id);
+	impl.add(slice_count_u64);
+
+	auto *rem_lt_count = impl.allocate(spv::OpULessThan, bool_type);
+	rem_lt_count->add_id(rem->id);
+	rem_lt_count->add_id(slice_count_u64->id);
+	impl.add(rem_lt_count);
+
+	auto *sliced_lim = impl.allocate(spv::OpSelect, u64_type);
+	sliced_lim->add_id(rem_lt_count->id);
+	sliced_lim->add_id(rem->id);
+	sliced_lim->add_id(slice_count_u64->id);
+	impl.add(sliced_lim);
+
+	auto *lim_u64 = impl.allocate(spv::OpSelect, u64_type);
+	lim_u64->add_id(use_slice->id);
+	lim_u64->add_id(sliced_lim->id);
+	lim_u64->add_id(total_u64->id);
+	impl.add(lim_u64);
+
+	slice_merge->ir.terminator.type = Terminator::Type::Branch;
+	slice_merge->ir.terminator.direct_block = loop_header;
+	slice_merge->add_branch(loop_header);
+
+	// Loop over [0, lim_u64) in 64-bit arithmetic and decode g = eff_start + local_wg.
+	spv::Id local_wg_id = builder.getUniqueId();
+	builder.addName(local_wg_id, "amplification_index");
+
+	auto *dispatch_increment = impl.allocate(spv::OpIAdd, u64_type);
+	dispatch_increment->add_id(local_wg_id);
+	dispatch_increment->add_id(num_workgroups_z_u64->id);
 	impl.current_block = &loop_continue->ir.operations;
 	impl.add(dispatch_increment);
 
@@ -1122,14 +1211,14 @@ static CFGNode *emit_workgraph_dispatcher_path_broadcast_amplified(
 	loop_continue->add_branch(loop_header);
 
 	PHI phi;
-	phi.id = amp_id;
-	phi.type_id = u32_type;
-	phi.incoming.push_back({ path, dispatch_z->id });
+	phi.id = local_wg_id;
+	phi.type_id = u64_type;
+	phi.incoming.push_back({ slice_merge, dispatch_z_u64->id });
 	phi.incoming.push_back({ loop_continue, dispatch_increment->id });
 
-	auto *loop_cond = impl.allocate(spv::OpULessThan, builder.makeBoolType());
+	auto *loop_cond = impl.allocate(spv::OpULessThan, bool_type);
 	loop_cond->add_id(phi.id);
-	loop_cond->add_id(target_amplification_rate_id);
+	loop_cond->add_id(lim_u64->id);
 	impl.current_block = &loop_header->ir.operations;
 	impl.add(loop_cond);
 
@@ -1143,54 +1232,44 @@ static CFGNode *emit_workgraph_dispatcher_path_broadcast_amplified(
 
 	impl.current_block = &loop_body->ir.operations;
 
-	spv::Id workgroup_elems[3];
+	auto *global_wg = impl.allocate(spv::OpIAdd, u64_type);
+	global_wg->add_id(eff_start->id);
+	global_wg->add_id(local_wg_id);
+	impl.add(global_wg);
 
-	if (broadcast_has_max_grid && impl.node_input.dispatch_grid.count)
-	{
-		for (uint32_t i = 0; i < 3; i++)
-		{
-			if (dimension_is_trivial[i])
-			{
-				workgroup_elems[i] = builder.makeUintConstant(0);
-			}
-			else
-			{
-				auto *ext = impl.allocate(spv::OpBitFieldUExtract, u32_type);
-				ext->add_id(amp_id);
-				ext->add_id(workgroup_bit_offset[i]);
-				ext->add_id(workgroup_bit_count[i]);
-				impl.add(ext);
-				workgroup_elems[i] = ext->id;
-			}
-		}
-	}
-	else
-	{
-		auto *wg_x = impl.allocate(spv::OpUMod, u32_type);
-		wg_x->add_id(amp_id);
-		wg_x->add_id(impl.node_input.max_broadcast_grid_id[0]);
-		impl.add(wg_x);
-		workgroup_elems[0] = wg_x->id;
+	auto *wg_x_u64 = impl.allocate(spv::OpUMod, u64_type);
+	wg_x_u64->add_id(global_wg->id);
+	wg_x_u64->add_id(gx_u64->id);
+	impl.add(wg_x_u64);
 
-		auto *wg_yz = impl.allocate(spv::OpUDiv, u32_type);
-		wg_yz->add_id(amp_id);
-		wg_yz->add_id(impl.node_input.max_broadcast_grid_id[0]);
-		impl.add(wg_yz);
+	auto *wg_yz_u64 = impl.allocate(spv::OpUDiv, u64_type);
+	wg_yz_u64->add_id(global_wg->id);
+	wg_yz_u64->add_id(gx_u64->id);
+	impl.add(wg_yz_u64);
 
-		auto *wg_y = impl.allocate(spv::OpUMod, u32_type);
-		wg_y->add_id(wg_yz->id);
-		wg_y->add_id(impl.node_input.max_broadcast_grid_id[1]);
-		impl.add(wg_y);
+	auto *wg_y_u64 = impl.allocate(spv::OpUMod, u64_type);
+	wg_y_u64->add_id(wg_yz_u64->id);
+	wg_y_u64->add_id(gy_u64->id);
+	impl.add(wg_y_u64);
 
-		auto *wg_z = impl.allocate(spv::OpUDiv, u32_type);
-		wg_z->add_id(wg_yz->id);
-		wg_z->add_id(impl.node_input.max_broadcast_grid_id[1]);
-		impl.add(wg_z);
+	auto *wg_z_u64 = impl.allocate(spv::OpUDiv, u64_type);
+	wg_z_u64->add_id(wg_yz_u64->id);
+	wg_z_u64->add_id(gy_u64->id);
+	impl.add(wg_z_u64);
 
-		workgroup_elems[1] = wg_y->id;
-		workgroup_elems[2] = wg_z->id;
-	}
+	auto *wg_x = impl.allocate(spv::OpUConvert, u32_type);
+	wg_x->add_id(wg_x_u64->id);
+	impl.add(wg_x);
 
+	auto *wg_y = impl.allocate(spv::OpUConvert, u32_type);
+	wg_y->add_id(wg_y_u64->id);
+	impl.add(wg_y);
+
+	auto *wg_z = impl.allocate(spv::OpUConvert, u32_type);
+	wg_z->add_id(wg_z_u64->id);
+	impl.add(wg_z);
+
+	spv::Id workgroup_elems[3] = { wg_x->id, wg_y->id, wg_z->id };
 	spv::Id workgroup_id = impl.build_vector(u32_type, workgroup_elems, 3);
 
 	auto *store_op = impl.allocate(spv::OpStore);
@@ -1217,38 +1296,6 @@ static CFGNode *emit_workgraph_dispatcher_path_broadcast_amplified(
 	store_op->add_id(add_op->id);
 	impl.add(store_op);
 
-	if (broadcast_has_max_grid && impl.node_input.dispatch_grid.count)
-	{
-		auto *mask_op = impl.allocate(spv::OpULessThanEqual, builder.makeVectorType(builder.makeBoolType(), 3));
-		mask_op->add_id(workgroup_id);
-		mask_op->add_id(impl.build_vector(u32_type, target_dispatch_grid_minus_1, 3));
-		impl.add(mask_op);
-
-		auto *all_op = impl.allocate(spv::OpAll, builder.makeBoolType());
-		all_op->add_id(mask_op->id);
-		impl.add(all_op);
-
-		auto *call_block = pool.create_node();
-		call_block->name = "caller";
-
-		loop_body->ir.terminator.type = Terminator::Type::Condition;
-		loop_body->ir.terminator.conditional_id = all_op->id;
-		loop_body->ir.terminator.true_block = call_block;
-		loop_body->ir.terminator.false_block = loop_continue;
-		loop_body->add_branch(call_block);
-		loop_body->add_branch(loop_continue);
-		call_block->add_branch(loop_continue);
-		call_block->ir.terminator.type = Terminator::Type::Branch;
-		call_block->ir.terminator.direct_block = loop_continue;
-		impl.current_block = &call_block->ir.operations;
-	}
-	else
-	{
-		loop_body->ir.terminator.type = Terminator::Type::Branch;
-		loop_body->ir.terminator.direct_block = loop_continue;
-		loop_body->add_branch(loop_continue);
-	}
-
 	auto *call_op = impl.allocate(spv::OpFunctionCall, impl.builder().makeVoidType());
 	call_op->add_id(main_entry_id);
 	impl.add(call_op);
@@ -1259,7 +1306,15 @@ static CFGNode *emit_workgraph_dispatcher_path_broadcast_amplified(
 	barrier_op->add_id(builder.getWorkgroupBarrierSemanticsId());
 	impl.add(barrier_op);
 
-	return loop_merge;
+	loop_body->ir.terminator.type = Terminator::Type::Branch;
+	loop_body->ir.terminator.direct_block = loop_continue;
+	loop_body->add_branch(loop_continue);
+
+	loop_merge->ir.terminator.type = Terminator::Type::Branch;
+	loop_merge->ir.terminator.direct_block = done_block;
+	loop_merge->add_branch(done_block);
+
+	return done_block;
 }
 
 static CFGNode *emit_workgraph_dispatcher_path_broadcast(

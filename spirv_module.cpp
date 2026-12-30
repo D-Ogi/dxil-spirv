@@ -1669,13 +1669,8 @@ spv::Id SPIRVModule::Impl::build_increment_node_count(SPIRVModule &, bool per_th
 	spv::Id total_count_id = func->getParamId(2);
 
 	spv::Block *body_block = nullptr;
-	spv::Block *merge_block = nullptr;
-
 	if (!per_thread)
-	{
 		body_block = func->newBlock(builder.getUniqueId());
-		merge_block = func->newBlock(builder.getUniqueId());
-	}
 
 	spv::Id uint_array_type = builder.makeRuntimeArray(uint_type);
 	builder.addDecoration(uint_array_type, spv::DecorationArrayStride, 4);
@@ -1688,98 +1683,79 @@ spv::Id SPIRVModule::Impl::build_increment_node_count(SPIRVModule &, bool per_th
 	builder.addMemberDecoration(struct_type_id, 1, spv::DecorationOffset, 4);
 	builder.addMemberDecoration(struct_type_id, 2, spv::DecorationOffset, 8);
 
+	auto *body = per_thread ? entry : body_block;
 	auto cast_op = std::make_unique<spv::Instruction>(
 	    builder.getUniqueId(),
 	    builder.makePointer(spv::StorageClassPhysicalStorageBuffer, struct_type_id),
 	    spv::OpBitcast);
 	cast_op->addIdOperand(func->getParamId(0));
-
-	auto *body = per_thread ? entry : body_block;
 	spv::Id atomics_id = cast_op->getResultId();
 	add_instruction(body, std::move(cast_op));
 
-	// The output bounds of the level, written by vkd3d-proton (struct vkd3d_workgraph_output_guard): eight words
-	// that end where the packed offsets start, so word w is perNodeTotal[AllocationOffset - 8 + w].
-	// Word 0 is the payload capacity in bytes and word 1 the packed offset capacity in entries. An allocation that does
-	// not fit is not counted, its records are added to the 64-bit count in words 4 and 5, it gets the payload offset
-	// of the sink after the payload capacity, and its packed offset goes to words 6 and 7. Empty records count 4 bytes
-	// against the payload capacity, so that the records of a level never take more unrolled offsets than there are.
-	// The payload is reserved with a compare/exchange loop (emit_bounded_reservation), so the payload counter never goes
-	// past the capacity. An empty count has no limit of its own (WorkGraphs.md, Node output limits: empty records do not
-	// count against MaxRecords), so only a count that does not fit is dropped. This runs per invocation for
-	// ThreadIncrementOutputCount, and the dropped count is exact.
-	spv::Block *join_block;
+	// Output guard word 3 (perNodeTotal[AllocationOffset - 8 + 3]) holds the word offset
+	// from perNodeTotal[0] to the 64-bit lo/hi empty-record staging array, or 0 for legacy
+	// callers that accumulate 32-bit empty counts directly in perNodeTotal[NodeMetadataIndex].
+	// Empty outputs carry no payload and never reserve payload bytes or drop records.
+	spv::Block *staging_block = func->newBlock(builder.getUniqueId());
+	spv::Block *legacy_block = func->newBlock(builder.getUniqueId());
+	spv::Block *join_block = func->newBlock(builder.getUniqueId());
+	spv::Block *merge_block = per_thread ? nullptr : func->newBlock(builder.getUniqueId());
 	{
 		spv::Id uint_ptr_type = builder.makePointer(spv::StorageClassPhysicalStorageBuffer, uint_type);
 		spv::Id scope_id = builder.getAtomicDeviceScopeId();
 		spv::Id relaxed_id = builder.makeUintConstant(0); // There is no implied sync.
-		auto emit = [&](spv::Op op, spv::Id type, std::initializer_list<spv::Id> ids) {
+		auto emit_to = [&](spv::Block *blk, spv::Op op, spv::Id type, std::initializer_list<spv::Id> ids) {
 			auto inst = std::make_unique<spv::Instruction>(builder.getUniqueId(), type, op);
 			for (spv::Id id : ids)
 				inst->addIdOperand(id);
 			spv::Id result = inst->getResultId();
-			add_instruction(body, std::move(inst));
+			add_instruction(blk, std::move(inst));
 			return result;
 		};
-		auto counter = [&](spv::Id index) {
-			return emit(spv::OpInBoundsAccessChain, uint_ptr_type, { atomics_id, builder.makeUintConstant(2), index });
+		auto counter_in = [&](spv::Block *blk, spv::Id index) {
+			return emit_to(blk, spv::OpInBoundsAccessChain, uint_ptr_type,
+			               { atomics_id, builder.makeUintConstant(2), index });
 		};
 
-		spv::Id guard_id = emit(spv::OpISub, uint_type, { func->getParamId(3), builder.makeUintConstant(8) });
-		auto load_capacity = std::make_unique<spv::Instruction>(builder.getUniqueId(), uint_type, spv::OpLoad);
-		load_capacity->addIdOperand(counter(guard_id));
-		load_capacity->addImmediateOperand(spv::MemoryAccessAlignedMask);
-		load_capacity->addImmediateOperand(4);
-		spv::Id capacity_id = load_capacity->getResultId();
-		add_instruction(body, std::move(load_capacity));
+		spv::Id guard_id = emit_to(body, spv::OpISub, uint_type,
+		                           { func->getParamId(3), builder.makeUintConstant(8) });
+		spv::Id empty_base_ptr = counter_in(body, emit_to(body, spv::OpIAdd, uint_type,
+		                                                  { guard_id, builder.makeUintConstant(3) }));
+		auto load_empty_base = std::make_unique<spv::Instruction>(builder.getUniqueId(), uint_type, spv::OpLoad);
+		load_empty_base->addIdOperand(empty_base_ptr);
+		load_empty_base->addImmediateOperand(spv::MemoryAccessAlignedMask);
+		load_empty_base->addImmediateOperand(4);
+		spv::Id empty_base_id = load_empty_base->getResultId();
+		add_instruction(body, std::move(load_empty_base));
 
-		spv::Id payload_total_ptr = emit(spv::OpInBoundsAccessChain, uint_ptr_type,
-		                                 { atomics_id, builder.makeUintConstant(0) });
-		// The count is compared with capacity / 4 before count * 4 is computed, so that the size cannot wrap.
-		spv::Id count_ok_id = emit(spv::OpULessThanEqual, bool_type,
-		                           { total_count_id,
-		                             emit(spv::OpShiftRightLogical, uint_type, { capacity_id, builder.makeUintConstant(2) }) });
-		spv::Id size_id = emit(spv::OpSelect, uint_type,
-		                       { count_ok_id, emit(spv::OpShiftLeftLogical, uint_type, { total_count_id, builder.makeUintConstant(2) }),
-		                         builder.makeUintConstant(0) });
-		spv::Id room_id = emit(spv::OpISub, uint_type, { capacity_id, size_id });
-		spv::Id nonzero_id = emit(spv::OpINotEqual, bool_type, { size_id, builder.makeUintConstant(0) });
-		spv::Id reserved_id, old_id;
-		emit_bounded_reservation(func, body, payload_total_ptr, size_id, room_id,
-		                         emit(spv::OpLogicalAnd, bool_type, { count_ok_id, nonzero_id }), reserved_id, old_id);
-		(void)old_id;
-		// A count of 0 fits without a reservation.
-		spv::Id fits_id = emit(spv::OpLogicalAnd, bool_type,
-		                       { count_ok_id, emit(spv::OpLogicalOr, bool_type,
-		                                           { reserved_id, emit(spv::OpLogicalNot, bool_type, { nonzero_id }) }) });
-		emit(spv::OpAtomicIAdd, uint_type,
-		     { counter(func->getParamId(1)), scope_id, relaxed_id,
-		       emit(spv::OpSelect, uint_type, { fits_id, total_count_id, builder.makeUintConstant(0) }) });
-		spv::Id dropped_ptr = counter(emit(spv::OpIAdd, uint_type, { guard_id, builder.makeUintConstant(4) }));
-		spv::Id dropped_hi_ptr = counter(emit(spv::OpIAdd, uint_type, { guard_id, builder.makeUintConstant(5) }));
-
-		auto *drop_block = func->newBlockAfter(builder.getUniqueId(), body);
-		join_block = func->newBlockAfter(builder.getUniqueId(), drop_block);
+		spv::Id has_empty_staging_id = emit_to(body, spv::OpINotEqual, bool_type,
+		                                       { empty_base_id, builder.makeUintConstant(0) });
 		builder.setBuildPoint(body);
 		builder.createSelectionMerge(join_block, 0);
-		builder.createConditionalBranch(fits_id, join_block, drop_block);
+		builder.createConditionalBranch(has_empty_staging_id, staging_block, legacy_block);
 
-		// Words 4 and 5 are a 64-bit count of the dropped records: the carry of the low word goes to the high word.
-		auto emit_drop = [&](spv::Op op, spv::Id type, std::initializer_list<spv::Id> ids) {
-			auto inst = std::make_unique<spv::Instruction>(builder.getUniqueId(), type, op);
-			for (spv::Id id : ids)
-				inst->addIdOperand(id);
-			spv::Id result = inst->getResultId();
-			add_instruction(drop_block, std::move(inst));
-			return result;
-		};
-		spv::Id drop_old_id = emit_drop(spv::OpAtomicIAdd, uint_type, { dropped_ptr, scope_id, relaxed_id, total_count_id });
-		spv::Id drop_sum_id = emit_drop(spv::OpIAdd, uint_type, { drop_old_id, total_count_id });
-		spv::Id carry_id = emit_drop(spv::OpSelect, uint_type,
-		                             { emit_drop(spv::OpULessThan, bool_type, { drop_sum_id, drop_old_id }),
-		                               builder.makeUintConstant(1), builder.makeUintConstant(0) });
-		emit_drop(spv::OpAtomicIAdd, uint_type, { dropped_hi_ptr, scope_id, relaxed_id, carry_id });
-		builder.setBuildPoint(drop_block);
+		// 64-bit lo/hi atomic increment with explicit carry into empty_staging[NodeMetadataIndex].
+		spv::Id pair_offset_id = emit_to(staging_block, spv::OpShiftLeftLogical, uint_type,
+		                                 { func->getParamId(1), builder.makeUintConstant(1) });
+		spv::Id lo_idx_id = emit_to(staging_block, spv::OpIAdd, uint_type, { empty_base_id, pair_offset_id });
+		spv::Id hi_idx_id = emit_to(staging_block, spv::OpIAdd, uint_type, { lo_idx_id, builder.makeUintConstant(1) });
+		spv::Id lo_ptr_id = counter_in(staging_block, lo_idx_id);
+		spv::Id hi_ptr_id = counter_in(staging_block, hi_idx_id);
+		spv::Id old_lo_id = emit_to(staging_block, spv::OpAtomicIAdd, uint_type,
+		                            { lo_ptr_id, scope_id, relaxed_id, total_count_id });
+		spv::Id sum_id = emit_to(staging_block, spv::OpIAdd, uint_type, { old_lo_id, total_count_id });
+		spv::Id carry_id = emit_to(staging_block, spv::OpSelect, uint_type,
+		                           { emit_to(staging_block, spv::OpULessThan, bool_type, { sum_id, old_lo_id }),
+		                             builder.makeUintConstant(1), builder.makeUintConstant(0) });
+		emit_to(staging_block, spv::OpAtomicIAdd, uint_type, { hi_ptr_id, scope_id, relaxed_id, carry_id });
+		builder.setBuildPoint(staging_block);
+		builder.createBranch(join_block);
+
+		// Legacy path (output_guard word 3 == 0): increment 32-bit perNodeTotal directly.
+		spv::Id legacy_ptr_id = counter_in(legacy_block, func->getParamId(1));
+		emit_to(legacy_block, spv::OpAtomicIAdd, uint_type,
+		        { legacy_ptr_id, scope_id, relaxed_id, total_count_id });
+		builder.setBuildPoint(legacy_block);
 		builder.createBranch(join_block);
 	}
 

@@ -57,7 +57,8 @@ enum NodeInputParameter
 	NodeLocalRootSignatureBDA = 6,
 	NodePayloadOutputOffset = 7,
 	NodeRemainingRecursionLevels = 8,
-	NodePresenceBDA = 9
+	NodePresenceBDA = 9,
+	NodeBroadcastSliceBDA = 10
 };
 
 enum NodeSpecConstant
