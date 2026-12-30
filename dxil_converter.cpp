@@ -7330,6 +7330,7 @@ bool Converter::Impl::emit_execution_modes_node_input()
 		u32_type_id,
 		u32_type_id,
 		u32_array_ptr_type_id,
+		u32_array_ptr_type_id,
 	};
 
 	spv::Id type_id = builder().makeStructType(members, "NodeDispatchRegisters");
@@ -7344,6 +7345,8 @@ bool Converter::Impl::emit_execution_modes_node_input()
 	builder().addMemberDecoration(type_id, NodeRemainingRecursionLevels, spv::DecorationOffset, 60);
 	// Bytes 64..71 are reserved for the global root descriptor heap mapping.
 	builder().addMemberDecoration(type_id, NodePresenceBDA, spv::DecorationOffset, DXIL_SPV_NODE_PRESENCE_OFFSET);
+	builder().addMemberDecoration(type_id, NodeBroadcastSliceBDA, spv::DecorationOffset,
+	                              DXIL_SPV_NODE_BROADCAST_SLICE_OFFSET);
 
 	// For linear node layout (entry point).
 	// Node payload is found at PayloadLinearBDA + NodeIndex * PayloadStride.
@@ -7361,6 +7364,7 @@ bool Converter::Impl::emit_execution_modes_node_input()
 	builder().addMemberName(type_id, NodePayloadOutputOffset, "NodePayloadOutputOffset");
 	builder().addMemberName(type_id, NodeRemainingRecursionLevels, "NodeRemainingRecursionLevels");
 	builder().addMemberName(type_id, NodePresenceBDA, "NodePresenceBDA");
+	builder().addMemberName(type_id, NodeBroadcastSliceBDA, "NodeBroadcastSliceBDA");
 	builder().addDecoration(type_id, spv::DecorationBlock);
 	node_input.node_dispatch_push_id =
 	    create_variable(spv::StorageClassPushConstant, type_id, "NodeDispatch");

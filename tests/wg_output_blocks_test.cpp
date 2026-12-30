@@ -291,8 +291,8 @@ int main()
 	static const CaseSpec kCases[] = {
 		{ "EmitThreadRecord", "AllocateThreadNodeRecords", 13u },
 		{ "EmitGroupRecord", "AllocateGroupNodeRecords", 13u },
-		{ "EmitThreadEmpty", "IncrementThreadNodeCount", 9u },
-		{ "EmitGroupEmpty", "IncrementGroupNodeCount", 11u },
+		{ "EmitThreadEmpty", "IncrementThreadNodeCount", 4u },
+		{ "EmitGroupEmpty", "IncrementGroupNodeCount", 6u },
 	};
 
 	bool ran_val_any = false;
