@@ -1563,12 +1563,12 @@ void SPIRVModule::Impl::emit_bounded_reservation(spv::Function *func, spv::Block
 	spv::Id scope_id = builder.getAtomicDeviceScopeId();
 	spv::Id relaxed_id = builder.makeUintConstant(0); // There is no implied sync.
 
-	auto *loop_entry = new spv::Block(builder.getUniqueId(), *func);
-	auto *header = new spv::Block(builder.getUniqueId(), *func);
-	auto *exchange = new spv::Block(builder.getUniqueId(), *func);
-	auto *continue_block = new spv::Block(builder.getUniqueId(), *func);
-	auto *loop_merge = new spv::Block(builder.getUniqueId(), *func);
-	auto *after = new spv::Block(builder.getUniqueId(), *func);
+	auto *loop_entry = func->newBlockAfter(builder.getUniqueId(), block);
+	auto *header = func->newBlockAfter(builder.getUniqueId(), loop_entry);
+	auto *exchange = func->newBlockAfter(builder.getUniqueId(), header);
+	auto *continue_block = func->newBlockAfter(builder.getUniqueId(), exchange);
+	auto *loop_merge = func->newBlockAfter(builder.getUniqueId(), continue_block);
+	auto *after = func->newBlockAfter(builder.getUniqueId(), loop_merge);
 
 	auto emit = [&](spv::Block *bb, spv::Op op, spv::Id type, std::initializer_list<spv::Id> ids) {
 		auto inst = std::make_unique<spv::Instruction>(builder.getUniqueId(), type, op);
@@ -1758,8 +1758,8 @@ spv::Id SPIRVModule::Impl::build_increment_node_count(SPIRVModule &, bool per_th
 		spv::Id dropped_ptr = counter(emit(spv::OpIAdd, uint_type, { guard_id, builder.makeUintConstant(4) }));
 		spv::Id dropped_hi_ptr = counter(emit(spv::OpIAdd, uint_type, { guard_id, builder.makeUintConstant(5) }));
 
-		auto *drop_block = new spv::Block(builder.getUniqueId(), *func);
-		join_block = new spv::Block(builder.getUniqueId(), *func);
+		auto *drop_block = func->newBlockAfter(builder.getUniqueId(), body);
+		join_block = func->newBlockAfter(builder.getUniqueId(), drop_block);
 		builder.setBuildPoint(body);
 		builder.createSelectionMerge(join_block, 0);
 		builder.createConditionalBranch(fits_id, join_block, drop_block);
@@ -2075,8 +2075,8 @@ spv::Id SPIRVModule::Impl::build_allocate_node_records(SPIRVModule &, bool per_t
 		spv::Id dropped_hi_ptr = counter(emit(spv::OpIAdd, uint_type, { guard_id, builder.makeUintConstant(5) }));
 		spv::Id flags_ptr = counter(emit(spv::OpIAdd, uint_type, { guard_id, builder.makeUintConstant(2) }));
 
-		auto *drop_block = new spv::Block(builder.getUniqueId(), *func);
-		auto *join_block = new spv::Block(builder.getUniqueId(), *func);
+		auto *drop_block = func->newBlockAfter(builder.getUniqueId(), body_block);
+		auto *join_block = func->newBlockAfter(builder.getUniqueId(), drop_block);
 		builder.setBuildPoint(body_block);
 		builder.createSelectionMerge(join_block, 0);
 		builder.createConditionalBranch(fits_id, join_block, drop_block);
